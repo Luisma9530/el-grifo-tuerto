@@ -1,0 +1,134 @@
+# El Grifo Tuerto — guía para agentes
+
+Juego web de D&D (reglas 2024 / SRD 5.2.1) con un Dungeon Master de IA, **Duncan**, sobre Gemini.
+React 19 + Vite 6 + Tailwind 4, sin backend propio: las partidas viven en `localStorage` (con
+exportación e importación en JSON) y el modo online usa Supabase Realtime (Broadcast + Presence,
+sin tablas). Se despliega en Vercel desde `main` (`vercel.json` redirige todo a `/`).
+
+## Comandos
+
+```sh
+npm install
+npm run dev                                   # vite en localhost:5173
+npm test                                      # vitest run (jsdom), todos los tests
+npm test -- src/utils/checks.test.js          # un solo archivo
+npm test -- src/utils/encounter               # todos los que casen con el filtro
+npm test -- -t "nombre del test"              # por nombre
+npm run lint                                  # eslint
+npm run build                                 # vite build → dist/
+```
+
+Online sin Supabase: añade `?transporte=local` a la URL (BroadcastChannel entre pestañas).
+
+## Cómo trabajar barato
+
+1. Lee este mapa primero y abre solo los archivos del área que vas a tocar.
+2. Usa grep (nombre de función, campo o texto en español) antes de leer archivos enteros;
+   los archivos grandes léelos por rangos (ver la tabla de abajo).
+3. La cabecera de cada archivo de `src/utils` y `src/online` explica sus reglas y su
+   formato de datos: con leer las primeras 20-40 líneas suele bastar.
+4. Lanza solo los tests del área mientras trabajas y el conjunto completo + lint al final.
+
+## Mapa por áreas
+
+La lógica de juego son **funciones puras** en `src/utils` (los dados llegan como callback
+`rollDie(sides)`, devuelven objetos nuevos y datos planos que se guardan con la partida).
+Los componentes React solo llaman a esas funciones. `src/data` son tablas del SRD.
+
+| Área | Archivos clave |
+|---|---|
+| Portada / landing | `src/App.jsx` (carga perezosa de `GameScreen` y modales), `components/Hero, Features, Faq, LiveTavernDemo…` |
+| Pantalla de juego (orquestador) | `components/GameScreen.jsx` (migra la partida) → `components/TavernApp.jsx` (todo el estado y los handlers) → `components/game/GameLayout.jsx` |
+| Estado de partida y guardado | `utils/campaignStorage.js` (`migrateCampaign`, guardar, exportar/importar JSON), `utils/campaignIndex.js` (lectura ligera para la portada), `utils/backupReminder.js`, `utils/saveSlots.js` |
+| Duncan: prompt y respuesta | `utils/dmPrompt.js` (`buildDMPrompt`, `dmResponseSchema`, `parseDMReply`, limpiadores `clean*`), `utils/campaignMemory.js` (resumen corto en vez de la crónica entera) |
+| Duncan: llamada y turno | `utils/gameEngine.js` (`generateDMResponse`: decide IA o motor local, tiradas, emboscadas, tiendas) |
+| Cliente Gemini y fallback | `utils/geminiClient.js` (`GEMINI_MODELS = flash-latest → flash-lite-latest`; si un modelo da 503/cuota pasa al otro y recuerda el preferido un rato), `utils/geminiKeys.js` (claves en `localStorage` `tavern_gemini_keys`, rotación), `utils/sceneKeys.js` (qué claves usa cada escena online) |
+| Motor local sin IA | `gameEngine.js` + `combatNarration.js`, `spellNarration.js`, `checkNarration.js`, `localQuests.js`, `localRecruit.js` |
+| Combate | `utils/encounter.js` (motor completo), `utils/combat.js` (ataques con arma), `utils/surprise.js` (sorpresa y emboscadas), `utils/loot.js`, `utils/combatSnapshots.js`, UI `components/game/CombatView.jsx`, `EncounterBuilder.jsx` |
+| Simulador de combate | `utils/simulator.js`, `utils/simulatorAI.js` (costes en `AI_TUNING`), `components/simulator/` |
+| Tiradas y CD | `utils/checks.js` (`DC_SCALE`, `clampDC`, `resolveCheck`, `LOCAL_DC_TABLE`, `CONTEXT_MODIFIERS`, `NPC_PROFILES`), `utils/dice.js`, dados 3D en `src/dice3d/` (three + cannon-es, carga perezosa) |
+| Condiciones y heridas | `utils/conditions.js` (condiciones 2024, ventaja/desventaja, agotamiento), `data/monsterConditions.js`, `data/spellConditions.js`; miembros (brazos/piernas) en `utils/equipment.js` (`LIMB_IDS`, `setLimbStatus`) y heridas graves en `encounter.js` (`graveWound`) |
+| Magia | `utils/spellcasting.js`, `data/spells*.js`, `components/game/SpellsTab.jsx`, `wizard/StepSpells.jsx` |
+| Equipo y tiendas | `utils/equipment.js` (manos, armadura, CA), `utils/items.js` (precios, monedas, pociones), `utils/shops.js`, `data/weapons.js, armor.js, gear.js`, UI `EquipmentPanel.jsx`, `ShopModal.jsx` |
+| Party y reclutas | `utils/party.js` (`MAX_PARTY = 4`, bolsa común, `resolveTargets`, `splitXp`), `utils/partyActions.js` (descansos, fin de combate, recompensas, rescate), `utils/recruit.js`, `localRecruit.js`, UI `PartyPanel.jsx`, `wizard/PartySetup.jsx` |
+| Party separada | `utils/splitParty.js` (`party.startMode`, `party.split`, grupos con escena propia) |
+| Misiones | `utils/quests.js` (topes de recompensa), `utils/localQuests.js`, UI `QuestJournal.jsx` |
+| XP y niveles | `utils/leveling.js`, `utils/characterLevel.js`, `data/progression.js`, UI `LevelUpModal.jsx` |
+| Creación de personaje | `utils/characterBuilder.js`, `data/srd.js`, `components/wizard/` |
+| Zonas de inicio por origen | `utils/origins.js`, `data/startZones.js` |
+| Mundos y mapa | `data/gameData.js` (`PRESET_WORLDS`, `PRESET_CHARACTERS`), `components/game/WorldMapPanel.jsx`, `components/WorldForgeModal.jsx`; viajes en `TavernApp.handleTravelToNode` |
+| Bestiario | `data/monsters.js`, `utils/bestiary.js` |
+| Online (salas) | `src/online/`: `transport.js` (Supabase o local, `onlineConfig`), `session.js` (anfitrión e invitado sin React), `useOnlineRoom.js` (hooks), `room.js` (sala, asientos, votos, cola, chat), `protocol.js` (`sanitizeIntent`, `applyIntent`), `snapshot.js` (qué se comparte), `security.js` (firmas ECDSA, `assertNoSecrets`), `actions.js`, `newHero.js`, `ownChanges.js` |
+| Préstamo de claves Gemini | `online/keyLending.js` (ECDH + AES-GCM cifrado al anfitrión, solo en memoria), `utils/sceneKeys.js`, UI `components/online/KeyLendingPanel.jsx` |
+| Chat | Chat de jugadores en `online/room.js` + `components/online/RoomPanel.jsx` / `GuestTable.jsx`; narración en `components/game/StoryStream.jsx` |
+| UI online | `components/online/` (`GuestTable.jsx` = pantalla del invitado, `HostRoomDrawer.jsx`, `JoinRoomModal.jsx`) |
+| UI general | `components/game/lazyParts.js` (partes con carga bajo demanda), `RichText.jsx` + `utils/richText.js` (solo `**negrita**`/`*cursiva*`, sin HTML), `utils/audio.js`, `hooks/` |
+
+## Archivos grandes (léelos por partes)
+
+| Archivo | Líneas | Cómo leerlo |
+|---|---|---|
+| `src/data/monsters.js` | ~3280 | Un solo array `MONSTERS` (~350 criaturas). No lo leas: busca con grep `id: 'goblin` y abre ±40 líneas. Úsalo vía `utils/bestiary.js` (`getMonster`). |
+| `src/components/TavernApp.jsx` | ~1950 | 1-380 estado, escenas y autoguardado · 381-705 `handleSendAction` (turno de Duncan) · 706-768 compañeros · 769-1002 combate (`startEncounter`, `handleCombatAction`, `handleFinishEncounter`) · 1003-1218 ataques, tiradas, conjuros, nivel, descanso · 1219-1352 tiendas, objetos, misiones, viajes · 1353-1685 sala online (`useHostRoom`, `runQueued`) · 1686-1714 escenas de party separada · 1715-fin JSX. |
+| `src/utils/encounter.js` | ~1490 | 1-45 cabecera con las reglas · 142 `createEncounter` · 248-404 sorpresa y golpe inicial · 427 `normalizeEncounter` · 510-900 condiciones, concentración, daño, caer/levantarse · 944 `playerAction` / 986 `resolveHeroAction` · 1192-1410 turnos enemigos (objetivo, ataques, heridas graves, huida) · 1458 `runEnemyTurns` · 1472 `describeEncounterResult`. |
+| `src/components/wizard/WizardSteps.jsx` | ~800 | Un componente por paso: `StepClass` 92, `StepBackground` 143, `StepSpecies` 194, `StepAbilities` 296, `StepSkills` 505, `StepIdentity` 596, `StepSummary` 707. |
+
+Rondando 550-700 líneas: `dmPrompt.js`, `conditions.js`, `gameEngine.js`, `equipment.js`,
+`checks.js`, `srd.js`, `progression.js`, `PartyPanel.jsx`, `CombatSimulator.jsx`.
+Los números de línea son orientativos: confírmalos con grep.
+
+## Reglas del juego ya decididas (no romper)
+
+- **La IA narra, el juego decide.** Combate, daño, precios, oro, botín, recompensas de misión
+  y XP los calcula el juego; Duncan solo los narra. Lo estructurado de su respuesta pasa por
+  el esquema JSON y los `clean*` de `dmPrompt.js` antes de tocar la partida.
+- **Oro común:** `party.gold` es la bolsa de todos; los miembros no guardan oro propio
+  (`memberSheet` lo inyecta y `updateMember` lo devuelve a la bolsa). Céntimos con precisión 0,01 po.
+- **A 0 PG, inconsciente, sin salvaciones de muerte:** condición `inconsciente` con duración
+  `down`; los enemigos eligen otro objetivo; una curación o poción de un aliado lo despierta;
+  si se gana, se levanta con 1 PG. Se pierde solo si caen todos, y entonces Duncan los rescata
+  (mitad de PG, se queda con la mitad de la bolsa).
+- **XP de combate repartida** entre los que estuvieron en la pelea (`encounter.heroIds`,
+  inconscientes incluidos) con `splitXp`. **XP de escenas y misiones completa** para cada
+  miembro (`storyXp` multiplica por el número de miembros antes de repartir).
+- **Efectos de escena a varios miembros:** daño y curación llevan destinatarios
+  (`damageTargets`/`healingTargets`, `"todos"` = `ALL_TARGETS`); sin lista válida, afecta a
+  quien actúa (`resolveTargets`).
+- **`controlledBy`** en cada miembro dice quién lo juega (`LOCAL_CONTROLLER = 'local'` offline,
+  id de jugador online). Online, el anfitrión es la autoridad: comprueba con `applyIntent`
+  que el jugador controla ese personaje y que es su turno.
+- **CD según la situación:** Duncan fija la CD en el campo «prueba» (escala 5-30, `DC_SCALE`,
+  por defecto 15) y **el juego tira** el d20 y compara (`resolveCheck`). Sin IA, el motor local
+  usa `LOCAL_DC_TABLE` + `CONTEXT_MODIFIERS`. Las pruebas enfrentadas usan la ficha del
+  bestiario o un `NPC_PROFILES`.
+- **Turno 2024:** acción + acción adicional; beber o dar una poción es acción adicional.
+- **Sorpresa:** los sorprendidos tiran iniciativa con desventaja; el golpe inicial del jugador
+  se juega antes de la iniciativa y cuenta como su turno de la ronda 1. Emboscada del motor
+  local al explorar: 8 % (`AMBUSH_CHANCE`), nunca dos seguidas.
+- **Tiendas:** precios del SRD, se vende a la mitad; la IA solo abre la tienda.
+- **Misiones:** recompensas fijadas al abrirlas con topes por nivel (`quests.js`); fallidas o
+  abandonadas no pagan; el jugador solo puede abandonarlas.
+- **Party de 1 a 4** (`MAX_PARTY`); descanso largo = una habitación por miembro.
+- **Sin login ni nube:** las partidas solo se guardan en el navegador y en JSON exportado.
+
+## Convenciones
+
+- Tests junto al código: `foo.js` → `foo.test.js` en la misma carpeta (vitest + jsdom).
+  Casi todo se prueba sobre las funciones puras de `utils/` y `online/`.
+- Lógica nueva en funciones puras de `utils/` (dados por `rollDie`), no en estado de React.
+  `TavernApp.jsx` solo conecta. Cada archivo empieza con un comentario que explica sus reglas
+  y su formato de datos: mantenlo al día.
+- Comentarios e identificadores en inglés; **todo texto visible para el jugador en español**
+  (de España). Ids de datos en inglés, nombres en español.
+- Material del SRD 5.2.1 lleva la nota de licencia CC-BY-4.0 en la cabecera del archivo.
+- Las partidas antiguas deben seguir cargando: un campo nuevo necesita su `normalize*` y
+  pasar por `migrateCampaign` (`campaignStorage.js`).
+- Variables de entorno: solo `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` (ver
+  `.env.example`; en local `.env.local`). Vite las mete **al compilar**: cambiarlas en Vercel
+  exige redesplegar. Son públicas (clave anon, nunca `service_role`). Sin ellas el juego
+  funciona sin el botón de sala online.
+- **Nunca se suben claves de Gemini** (ni a git, ni a la sala, ni a la partida). Cada jugador
+  pone la suya en el navegador; `snapshot.js` no las incluye y `security.js` bloquea cualquier
+  mensaje que las contenga.
+- Carga perezosa: lo que no hace falta en la portada va con `lazy`/`lazyWithPreload`; no
+  importes el motor de juego desde componentes de la portada.
