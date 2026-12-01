@@ -7,6 +7,7 @@ import { migrateCampaign } from './campaignStorage';
 import { buildDMPrompt } from './dmPrompt';
 import { createParty, LOCAL_CONTROLLER, PARTY_COLORS, addMember, removeMember, normalizeParty, withColors } from './party';
 import { startApart, moveGroup, knows, meetCurrent } from './splitParty';
+import { memberView, knownIdsFor, shareKnowledge, newAcquaintances, initKnowledge } from './mapFog';
 
 const node = (id, name, status = 'discovered', extra = {}) => ({ id, name, status, x: 10, y: 10, desc: `Desc ${name}`, ...extra });
 const baseWorld = () => ({
@@ -38,9 +39,13 @@ describe('fog of war: starting it', () => {
     expect(world.knownNodeIds).toEqual(['tavern', 'mill']);
   });
 
-  it('leaves a world that already has fog as it is', () => {
+  it('leaves the places of a world that already has fog as they are', () => {
     const world = { ...baseWorld(), knownNodeIds: ['tavern', 'dock'] };
-    expect(initFog(world, createParty([hero('Aria')]), ['Viejo Molino Quebrado'])).toBe(world);
+    const party = createParty([hero('Aria')]);
+    const next = initFog(world, party, ['Viejo Molino Quebrado']);
+    expect(next.knownNodeIds).toEqual(['tavern', 'dock']);
+    expect(next.knownBy).toEqual({ [party.members[0].id]: ['tavern', 'dock'] });
+    expect(initFog(next, party)).toBe(next);
   });
 
   it('knows every group of a party apart', () => {
@@ -233,5 +238,80 @@ describe('who knows whom', () => {
     expect(visibleMarkers(memberMarkers(met, baseWorld()), met, [b]).map(m => m.id)).toEqual([a, b, c]);
     // Alone (or a viewer without characters): everyone
     expect(visibleMarkers(markers, party, null)).toHaveLength(3);
+  });
+});
+
+describe('discoveries are shared only between those who know each other', () => {
+  // Aria and Cira start at the mill, Brom at the dock; nobody has met yet
+  const start = () => {
+    const fresh = createParty([hero('Aria'), hero('Brom'), hero('Cira')]);
+    const [a, b, c] = fresh.members.map(m => m.id);
+    const party = startApart(fresh, { [a]: 'mill', [b]: 'dock', [c]: 'mill' }, { meetingNodeId: 'tavern' });
+    const world = revealOccupied(initFog(baseWorld(), party), party);
+    return { a, b, c, party, world };
+  };
+
+  it('apart, each one knows only their starting place', () => {
+    const { a, b, c, world } = start();
+    expect(knownIdsFor(world, [a]).sort()).toEqual(['mill']);
+    expect(knownIdsFor(world, [c]).sort()).toEqual(['mill']);
+    expect(knownIdsFor(world, [b])).toEqual(['dock']);
+    // The map of a player who plays Brom: the mill is unknown to them
+    expect(isKnown(memberView(world, [b]), 'mill')).toBe(false);
+    // Alone (all of them): everything known
+    expect(memberView(world, null)).toBe(world);
+    expect(memberView(world, [], { strict: true }).knownNodeIds).toEqual([]);
+  });
+
+  it('what one discovers goes to those who know them, not to the others', () => {
+    const { a, b, c, party, world } = start();
+    const res = discoverNodes(world, ['tavern'], { party, by: [a] });
+    expect(res.discovered.map(n => n.id)).toEqual(['tavern']);
+    expect(knownIdsFor(res.world, [c])).toContain('tavern');
+    expect(knownIdsFor(res.world, [b])).not.toContain('tavern');
+    // Brom names the same place later: new for him
+    expect(discoverNodes(res.world, ['tavern'], { party, by: [b] }).discovered.map(n => n.id)).toEqual(['tavern']);
+  });
+
+  it('when two groups meet they put their discoveries together, and keep sharing after splitting again', () => {
+    const { a, b, party, world } = start();
+    const brom = party.split.groups.find(g => g.memberIds.includes(b));
+    const met = meetCurrent(moveGroup(party, brom.id, 'mill').party);
+    const pairs = newAcquaintances(party, met);
+    expect(pairs.length).toBe(2);
+    const shared = shareKnowledge(world, pairs);
+    expect(knownIdsFor(shared, [a]).sort()).toEqual(['dock', 'mill']);
+    expect(knownIdsFor(shared, [b]).sort()).toEqual(['dock', 'mill']);
+    expect(shareKnowledge(shared, pairs)).toBe(shared);
+    // Apart again: what Aria discovers, Brom learns too
+    const apart = { ...met, split: party.split };
+    const later = discoverNodes(shared, ['ruins'], { party: apart, by: [a] }).world;
+    expect(knownIdsFor(later, [b])).toContain('ruins');
+  });
+
+  it('each member learns the place where they are', () => {
+    const { b, party, world } = start();
+    const brom = party.split.groups.find(g => g.memberIds.includes(b));
+    const moved = { ...party, split: { ...party.split, groups: party.split.groups.map(g => (g.id === brom.id ? { ...g, nodeId: 'tavern' } : g)) } };
+    const next = revealOccupied(world, moved);
+    expect(knownIdsFor(next, [b]).sort()).toEqual(['dock', 'tavern']);
+    expect(revealOccupied(next, moved)).toBe(next);
+  });
+
+  it('older saves: the places known go to those who lived them', () => {
+    const { a, b, party } = start();
+    const [millGroup, dockGroup] = [party.split.groups.find(g => g.memberIds.includes(a)), party.split.groups.find(g => g.memberIds.includes(b))];
+    const world = { ...baseWorld(), knownNodeIds: ['mill', 'dock', 'tavern'] };
+    const messages = [
+      { sender: 'duncan', text: 'Os hablan de la Taberna del Jabalí.', groupId: millGroup.id },
+      { sender: 'duncan', text: 'Aquí solo hay niebla.', groupId: dockGroup.id }
+    ];
+    const next = initKnowledge(world, party, messages);
+    expect(knownIdsFor(next, [a]).sort()).toEqual(['mill', 'tavern']);
+    expect(knownIdsFor(next, [b])).toEqual(['dock']);
+    // Together: everything known is everyone's
+    const together = createParty([hero('Aria'), hero('Brom')]);
+    const all = initKnowledge(world, together, []);
+    expect(knownIdsFor(all, [together.members[1].id])).toEqual(['mill', 'dock', 'tavern']);
   });
 });

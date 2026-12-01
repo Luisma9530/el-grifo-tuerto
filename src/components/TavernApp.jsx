@@ -54,7 +54,10 @@ import {
   restParty, finishFight, storyXp, payPartyReward, longRestCost, applySceneEffects, applySceneConditions, applySceneLimbs
 } from '../utils/partyActions';
 import { makeRecruitOffer, departingMember, withoutOfferChoices } from '../utils/recruit';
-import { initFog, revealOccupied, discoverNodes, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers, visibleMarkers } from '../utils/mapFog';
+import {
+  initFog, revealOccupied, discoverNodes, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers, visibleMarkers,
+  memberView, shareKnowledge, newAcquaintances
+} from '../utils/mapFog';
 import {
   isSplit, groupOf, groupById, groupsOf, sceneIdOf, chronicleKey, chronicleKeyOf, scopeParty, unscopeParty, inScope, sceneWorld, withCurrentNode,
   sceneMessages, tagNewMessages, moveGroup, meetingNames, tavernNodeOf, placeGroupAt, setHook, setSuggestions, countSceneTurn, laneQueue, joinNames, groupNames,
@@ -137,6 +140,9 @@ export default function TavernApp({
     const value = meetCurrent(withColors(typeof next === 'function' ? next(before) : next));
     partyRef.current = value;
     setPartyState(value);
+    // Those who just met put their discoveries of the map together (see mapFog.js)
+    const met = newAcquaintances(before, value);
+    if (met.length) setWorld(w => shareKnowledge(w, met));
     // The last ones apart got together (or the others left): the party is where that group was,
     // and a fight of that group (if any) is now the party's
     if (isSplit(before) && !isSplit(value)) {
@@ -159,6 +165,12 @@ export default function TavernApp({
   const scene = scopeParty(party);
   const sceneId = sceneIdOf(party);
   const world = sceneWorld(worldState, party);
+  // Online (unless the host shares the scenes), each scene knows the map as its members do (see mapFog.js)
+  const perMember = () => Boolean(roomRef.current && !roomRef.current.shareScenes);
+  const sceneView = (w, p, memberId) => {
+    const seen = sceneWorld(w, p, memberId);
+    return perMember() ? memberView(seen, membersOf(scopeParty(p, memberId)).map(m => m.id)) : seen;
+  };
   // Fog of war (see mapFog.js): a world without one starts it; the places where somebody is are known
   useEffect(() => {
     setWorld(w => revealOccupied(initFog(w, party), party));
@@ -408,8 +420,9 @@ export default function TavernApp({
     const group = groupOf(partyFull, actorId);
     // The chronicle this scene writes in (null: the common one)
     const ownChronicle = chronicleKey(group);
-    // The world from this scene's place (it may have just travelled)
-    const world = sceneWorld(worldState, partyFull, actorId);
+    // The world from this scene's place (it may have just travelled), as its members know it
+    const world = sceneView(worldState, partyFull, actorId);
+    const sceneIds = membersOf(partyNow).map(m => m.id);
     // This scene's lines and its fight (another scene may be on screen meanwhile)
     const pushSystemMessage = text => pushSceneMessage(ownChronicle, text);
     const setMessages = next => setMessagesIn(ownChronicle, next);
@@ -603,16 +616,16 @@ export default function TavernApp({
         setSceneParty(actorId, next);
       }
 
-      // Places that appear on the map (for the whole party): named in the narration, or
-      // found by the local engine exploring the wild from here (when no ambush came)
+      // Places that appear on the map (for this scene and those who know its members): named in the
+      // narration, or found by the local engine exploring the wild from here (when no ambush came)
       const named = mentionedNodes(world, response.text);
       const found = response.exploration && !response.exploration.ambushed && !named.length ? explorationFind(world, here?.id) : null;
-      const discovery = discoverNodes(worldState, [...named, ...(found ? [found] : [])].map(n => n.id));
+      const discovery = discoverNodes(world, [...named, ...(found ? [found] : [])].map(n => n.id), { party: partyRef.current, by: sceneIds });
       const narration = found
         ? `${response.text}\n\nEntre la maleza y los caminos de cabras, ${size > 1 ? 'dais' : 'da'} con el rastro que lleva a **${found.name}**: ya ${size > 1 ? 'sabéis' : 'sabe'} dónde queda.`
         : response.text;
       if (discovery.discovered.length) {
-        setWorld(w => discoverNodes(w, discovery.discovered.map(n => n.id)).world);
+        setWorld(w => discoverNodes(w, discovery.discovered.map(n => n.id), { party: partyRef.current, by: sceneIds }).world);
         recordEvent(`Descubren ${joinNames(discovery.discovered.map(n => n.name))}`);
       }
 
@@ -701,7 +714,7 @@ export default function TavernApp({
         setParty(p => setHook(p, sceneNow, response.meetingHook));
         // The meeting point can be reached from now on (and it is on the map)
         if (place?.status === 'locked') setWorld(w => ({ ...w, mapNodes: w.mapNodes.map(n => (n.id === place.id ? { ...n, status: 'discovered' } : n)) }));
-        if (place) setWorld(w => discoverNodes(w, [place.id]).world);
+        if (place) setWorld(w => discoverNodes(w, [place.id], { party: partyRef.current, by: hookGroup.memberIds }).world);
         recordEvent(`${groupNames(partyRef.current, hookGroup)}: ${hookLabel(response.meetingHook.kind).toLowerCase()} que lleva a ${place?.name || 'la taberna'}`);
         pushSystemMessage(`🧭 ${hookLabel(response.meetingHook.kind)}: ${response.meetingHook.text} Rumbo: ${place?.name || 'la taberna'} (viaja desde el mapa cuando quieras).`);
       }
@@ -1352,11 +1365,12 @@ export default function TavernApp({
     // Apart: only this scene's group travels; arriving where another group is, they meet
     const p = partyRef.current;
     // Fog of war (see mapFog.js): known places, or an unknown one next to a known place along the road
-    const view = sceneWorld(worldState, p, actorId);
+    const view = sceneView(worldState, p, actorId);
     if (!canTravelTo(view, view.mapNodes?.find(n => n.id === node.id))) return;
+    const travellers = membersOf(scopeParty(p, actorId)).map(m => m.id);
     const arrive = () => {
-      if (isKnown(worldState, node.id)) return;
-      setWorld(w => discoverNodes(w, [node.id]).world);
+      if (isKnown(view, node.id)) return;
+      setWorld(w => discoverNodes(w, [node.id], { party: partyRef.current, by: travellers }).world);
       recordEvent(`Descubren ${node.name}`);
       sayTo(actorId)(discoveryLine([node]));
     };
@@ -1644,7 +1658,7 @@ export default function TavernApp({
     if (kind === 'travel') {
       const node = worldState.mapNodes?.find(n => n.id === payload.nodeId && n.status !== 'locked');
       if (!node) return say('🗺️ Ese lugar ya no está en el mapa.');
-      const view = sceneWorld(worldState, partyRef.current, characterId);
+      const view = sceneView(worldState, partyRef.current, characterId);
       const target = view.mapNodes.find(n => n.id === node.id);
       if (target.status !== 'current' && !canTravelTo(view, target)) return say('🗺️ Aún no sabéis cómo llegar a ese lugar.');
       return handleTravelToNode(node, characterId);
@@ -1785,6 +1799,8 @@ export default function TavernApp({
   // online, the host sees only theirs and those they know (unless the scenes are shared)
   const allMapMembers = memberMarkers(party, worldState, { isMine: m => !room || canControl(room, room.hostId, m.id) });
   const mapMembers = room && !room.shareScenes ? visibleMarkers(allMapMembers, party, (hostActors || []).map(h => h.id)) : allMapMembers;
+  // ...and the places their characters know
+  const mapWorld = room && !room.shareScenes ? memberView(world, (hostActors || []).map(h => h.id)) : world;
   const meetingNodeId = apart && groupById(party, sceneId)?.hook ? party.split.meetingNodeId : null;
   const sceneTabs = apart && scenes.length > 1 ? scenes.map(s => ({ id: s.id, label: s.names, place: s.place, active: s.id === shownScene, spotlight: s.spotlight })) : [];
   const chatLength = room?.chat.length || 0;
@@ -1950,7 +1966,7 @@ export default function TavernApp({
           badge={unseenQuestCount(quests)}
         >
           <WorldMapPanel
-            world={world}
+            world={mapWorld}
             onTravelToNode={act.travel}
             members={mapMembers}
             meetingNodeId={meetingNodeId}

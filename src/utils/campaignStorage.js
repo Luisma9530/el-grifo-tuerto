@@ -57,7 +57,8 @@ export function generateCampaignId() {
  *
  * The fog of war of the map (see mapFog.js): a world without `knownNodeIds`
  * knows the places where the party is and those named in the chronicle, the
- * diary or the summary (the places they have been).
+ * diary or the summary (the places they have been). Without `knownBy`, each
+ * member knows what they have lived (together: everything known).
  */
 export function migrateCampaign(campaign) {
   if (!campaign || typeof campaign !== 'object') return campaign;
@@ -84,12 +85,10 @@ export function migrateCampaign(campaign) {
         renamed.members.map(m => m.id)
       )]))
     : undefined;
-  const texts = [
-    ...(Array.isArray(campaign.messages) ? campaign.messages.map(m => m?.text) : []),
-    ...(Array.isArray(campaign.events) ? campaign.events : []),
-    campaign.summary
-  ].filter(t => typeof t === 'string');
-  const world = initFog(campaign.world, renamed, texts);
+  const messages = Array.isArray(campaign.messages) ? campaign.messages.filter(m => m && typeof m === 'object') : [];
+  const common = [...(Array.isArray(campaign.events) ? campaign.events : []), campaign.summary].filter(t => typeof t === 'string');
+  const texts = [...messages.map(m => m.text).filter(t => typeof t === 'string'), ...common];
+  const world = initFog(campaign.world, renamed, texts, { messages, common });
   return {
     ...campaign,
     ...(world ? { world } : {}),
