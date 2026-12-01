@@ -160,6 +160,29 @@ export function saveCampaign(campaignData) {
 }
 
 /**
+ * Store a campaign as it comes (a copy downloaded from the cloud, see
+ * src/cloud/): replaces the one with the same id or adds it, keeping its own
+ * dates. It is brought up to date like any saved campaign.
+ * @returns the stored record, or null if it could not be saved
+ */
+export function storeCampaignRecord(record) {
+  if (!record?.id || !record.world) return null;
+  try {
+    const list = getAllCampaigns();
+    const stored = { ...migrateCampaign(record), id: record.id, updatedAt: record.updatedAt || new Date().toISOString() };
+    const index = list.findIndex(c => c.id === record.id);
+    if (index >= 0) list[index] = stored;
+    else list.unshift(stored);
+    localStorage.setItem(CAMPAIGNS_STORAGE_KEY, JSON.stringify(list));
+    return stored;
+  } catch (error) {
+    console.error('Error al guardar la copia de la nube:', error);
+    lastSaveError = error;
+    return null;
+  }
+}
+
+/**
  * Create a new brand-new campaign initialized with world & character
  */
 // `messages` / `suggestedActions`: an opening of its own (a campaign that starts apart, see origins.js)

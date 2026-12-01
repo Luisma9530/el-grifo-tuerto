@@ -2,8 +2,8 @@
 
 Juego web de D&D (reglas 2024 / SRD 5.2.1) con un Dungeon Master de IA, **Duncan**, sobre Gemini.
 React 19 + Vite 6 + Tailwind 4, sin backend propio: las partidas viven en `localStorage` (con
-exportación e importación en JSON) y el modo online usa Supabase Realtime (Broadcast + Presence,
-sin tablas). Se despliega en Vercel desde `main` (`vercel.json` redirige todo a `/`).
+exportación e importación en JSON); con cuenta opcional (Supabase Auth) se pueden copiar a la nube
+(tabla `cloud_campaigns`). El modo online usa Supabase Realtime (Broadcast + Presence, sin tablas). Se despliega en Vercel desde `main` (`vercel.json` redirige todo a `/`).
 
 ## Comandos
 
@@ -40,6 +40,7 @@ Los componentes React solo llaman a esas funciones. `src/data` son tablas del SR
 | Portada / landing | `src/App.jsx` (carga perezosa de `GameScreen` y modales), `components/Hero, Features, Faq, LiveTavernDemo…` |
 | Pantalla de juego (orquestador) | `components/GameScreen.jsx` (migra la partida) → `components/TavernApp.jsx` (todo el estado y los handlers) → `components/game/GameLayout.jsx` |
 | Estado de partida y guardado | `utils/campaignStorage.js` (`migrateCampaign`, guardar, exportar/importar JSON), `utils/campaignIndex.js` (lectura ligera para la portada), `utils/backupReminder.js`, `utils/saveSlots.js` |
+| Cuenta y partidas en la nube | `online/supabaseClient.js` (cliente único y perezoso, compartido con las salas), `cloud/cloudAccount.js` (sesión: enlace mágico, contraseña, Google), `cloud/cloudSaves.js` (tabla, hash del contenido, `resolveSync`, enlaces `tavern_cloud_links`), `cloud/autoSync.js` (sube sola la partida ya enlazada), `cloud/useCloudSaves.js`, UI `components/cloud/CloudSaves.jsx` dentro de `CampaignsModal.jsx`; SQL en `supabase/migrations/` |
 | Duncan: prompt y respuesta | `utils/dmPrompt.js` (`buildDMPrompt`, `dmResponseSchema`, `parseDMReply`, limpiadores `clean*`), `utils/campaignMemory.js` (resumen corto en vez de la crónica entera) |
 | Duncan: llamada y turno | `utils/gameEngine.js` (`generateDMResponse`: decide IA o motor local, tiradas, emboscadas, tiendas) |
 | Cliente Gemini y fallback | `utils/geminiClient.js` (`GEMINI_MODELS = flash-latest → flash-lite-latest`; si un modelo da 503/cuota pasa al otro y recuerda el preferido un rato), `utils/geminiKeys.js` (claves en `localStorage` `tavern_gemini_keys`, rotación), `utils/sceneKeys.js` (qué claves usa cada escena online) |
@@ -109,7 +110,11 @@ Los números de línea son orientativos: confírmalos con grep.
 - **Misiones:** recompensas fijadas al abrirlas con topes por nivel (`quests.js`); fallidas o
   abandonadas no pagan; el jugador solo puede abandonarlas.
 - **Party de 1 a 4** (`MAX_PARTY`); descanso largo = una habitación por miembro.
-- **Sin login ni nube:** las partidas solo se guardan en el navegador y en JSON exportado.
+- **Cuenta opcional:** sin iniciar sesión todo funciona igual (navegador + JSON). Con sesión,
+  el jugador sube a la nube las partidas que quiera; las ya subidas se actualizan solas
+  (`autoSync.js`) solo si la copia de la nube sigue siendo la última que sincronizó ese
+  navegador. Si las dos copias cambiaron, se enseñan las dos fechas y elige el jugador.
+  La tabla tiene RLS: cada usuario solo ve y toca sus filas. El SQL se aplica a mano en el panel.
 
 ## Convenciones
 
@@ -126,7 +131,7 @@ Los números de línea son orientativos: confírmalos con grep.
 - Variables de entorno: solo `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` (ver
   `.env.example`; en local `.env.local`). Vite las mete **al compilar**: cambiarlas en Vercel
   exige redesplegar. Son públicas (clave anon, nunca `service_role`). Sin ellas el juego
-  funciona sin el botón de sala online.
+  funciona sin el botón de sala online y sin cuenta.
 - **Nunca se suben claves de Gemini** (ni a git, ni a la sala, ni a la partida). Cada jugador
   pone la suya en el navegador; `snapshot.js` no las incluye y `security.js` bloquea cualquier
   mensaje que las contenga.

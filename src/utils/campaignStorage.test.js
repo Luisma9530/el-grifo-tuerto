@@ -12,6 +12,7 @@ import {
   duplicateCampaign,
   importCampaignsFromJson,
   migrateCampaign,
+  storeCampaignRecord,
 } from './campaignStorage.js';
 
 const CAMPAIGNS_KEY = 'tavern_saved_campaigns';
@@ -238,6 +239,27 @@ describe('deleteCampaign', () => {
     deleteCampaign(a.id);
     expect(getAllCampaigns()).toEqual([]);
     expect(getActiveCampaignId()).toBeNull();
+  });
+});
+
+describe('storeCampaignRecord', () => {
+  it('replaces the campaign with the same id keeping its own date', () => {
+    const a = saveCampaign(baseCampaign({ title: 'A' }));
+    const stored = storeCampaignRecord({ ...a, title: 'A en la nube', updatedAt: '2020-05-05T00:00:00.000Z' });
+    expect(stored.updatedAt).toBe('2020-05-05T00:00:00.000Z');
+    expect(getAllCampaigns()).toHaveLength(1);
+    expect(getCampaignById(a.id).title).toBe('A en la nube');
+  });
+
+  it('adds a campaign this browser did not have, brought up to date', () => {
+    const stored = storeCampaignRecord({ ...baseCampaign({ title: 'Nueva' }), id: 'camp_cloud', updatedAt: '2020-01-01T00:00:00.000Z' });
+    expect(stored.party.members[0].name).toBe('Aria');
+    expect(getCampaignById('camp_cloud').title).toBe('Nueva');
+  });
+
+  it('refuses something that is not a campaign', () => {
+    expect(storeCampaignRecord({ id: 'x' })).toBeNull();
+    expect(storeCampaignRecord(null)).toBeNull();
   });
 });
 
