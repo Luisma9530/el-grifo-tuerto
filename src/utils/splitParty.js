@@ -409,3 +409,19 @@ export function tagNewMessages(prev, next, key) {
   const from = prev?.length || 0;
   return next.map((m, i) => (i >= from ? tagScene(m, key) : m));
 }
+
+/** Duncan's tavern on the map, where the fallen wake up (the first node when none is marked). */
+export function tavernNodeOf(world) {
+  const nodes = world?.mapNodes || [];
+  return nodes.find(n => n.settlement === 'tavern' || n.id === 'tavern') || nodes[0] || null;
+}
+
+/**
+ * Put a group at a node without a meeting (Duncan carried them there). Null when
+ * another group is already there: joining them is left to a real journey.
+ */
+export function placeGroupAt(party, groupId, nodeId) {
+  if (!isSplit(party) || !groupById(party, groupId)) return null;
+  if (party.split.groups.some(g => g.id !== groupId && g.nodeId === nodeId)) return null;
+  return { ...party, split: { ...party.split, groups: party.split.groups.map(g => (g.id === groupId ? { ...g, nodeId } : g)) } };
+}

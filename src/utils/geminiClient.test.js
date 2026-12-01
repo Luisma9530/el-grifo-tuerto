@@ -89,7 +89,45 @@ describe('requestGemini', () => {
     const pending = requestGemini('k', { prompt: 'p' });
     await vi.advanceTimersByTimeAsync(60000);
     const res = await pending;
-    expect(res).toMatchObject({ ok: false, reason: 'network' });
+    expect(res).toMatchObject({ ok: false, reason: 'timeout' });
     expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(GEMINI_MODELS.length * 2);
+  });
+});
+
+describe('a saturated main model that hangs', () => {
+  const hangs = (url, options) => new Promise((resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+  });
+
+  it('waits about 8 s for Flash before Flash-Lite answers', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((url, options) => (modelOf([url]) === GEMINI_MODELS[0] ? hangs(url, options) : Promise.resolve(ok('hola'))));
+    const pending = requestGemini('k', { prompt: 'p' });
+    await vi.advanceTimersByTimeAsync(7900);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await pending).toMatchObject({ ok: true, model: GEMINI_MODELS[1] });
+  });
+
+  it('keeps Flash-Lite first for 5 minutes, without renewing the window on each answer, then tries Flash again', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((url, options) => (modelOf([url]) === GEMINI_MODELS[0] ? hangs(url, options) : Promise.resolve(ok('hola'))));
+    const first = requestGemini('k', { prompt: 'p' });
+    await vi.advanceTimersByTimeAsync(9000);
+    await first;
+    // Answers within the window go straight to Flash-Lite
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(60 * 1000);
+      fetchMock.mockClear();
+      await requestGemini('k', { prompt: 'p' });
+      expect(fetchMock.mock.calls.map(modelOf)).toEqual([GEMINI_MODELS[1]]);
+    }
+    // Past the 5 minutes since it started, Flash is tried again
+    await vi.advanceTimersByTimeAsync(60 * 1000);
+    fetchMock.mockClear();
+    const later = requestGemini('k', { prompt: 'p' });
+    await vi.advanceTimersByTimeAsync(9000);
+    await later;
+    expect(fetchMock.mock.calls.map(modelOf)).toEqual([GEMINI_MODELS[0], GEMINI_MODELS[1]]);
   });
 });

@@ -104,13 +104,13 @@ describe('encounters sized to the party', () => {
     expect(encounterCandidates([2, 2, 2, 2]).partySize).toBe(4);
   });
 
-  it('trims Duncan\'s fights to the deadly budget of the whole party', () => {
+  it('trims Duncan\'s fights to the budget of the whole party (moderate at level 1-2)', () => {
     const request = { enemigos: [{ id: 'scout', cantidad: 6 }] };
     const solo = resolveCombatRequest(request, 1);
     const four = resolveCombatRequest(request, [1, 1, 1, 1]);
     expect(solo[0].count).toBeLessThan(four[0].count);
     expect(solo[0].count).toBe(1);
-    expect(four[0].count).toBe(6);
+    expect(four[0].count).toBe(3);
     expect(getMonster('scout')).toBeTruthy();
   });
 

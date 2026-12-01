@@ -37,6 +37,19 @@ export function partyBudget(levels) {
 }
 const budgetFor = partyBudget;
 
+/**
+ * Up to this level (the highest of the party), the fights the Dungeon Master starts
+ * (AI or local engine) are at most "moderate", with no bosses, elites or leaders:
+ * a level 1 hero has too few hit points for anything harder.
+ */
+export const LOW_LEVEL_MAX = 2;
+export function isLowLevel(levels) {
+  const list = (Array.isArray(levels) ? levels : [levels]).map(l => Math.round(Number(l) || 1));
+  return Math.max(1, ...list) <= LOW_LEVEL_MAX;
+}
+/** Bosses and captains: creatures made to lead others. */
+export const isBoss = monster => /(Boss|Captain|Chief|Lord|Leader|Warlord|King|Queen)$/.test(monster?.id || '');
+
 /** Total XP of an encounter: [{ monster, count }]. */
 export const encounterXp = groups => groups.reduce((sum, g) => sum + (g.monster?.xp || 0) * (g.count || 1), 0);
 
@@ -122,9 +135,12 @@ const TRAIT_MAX = 90;
  * @returns {{ creatures: {id, name, cr, xp, type}[], budget: { low, moderate, high } }}
  */
 export function encounterCandidates(level, { tags = null, rng = Math.random } = {}) {
-  const [low, moderate, high] = budgetFor(level);
+  const [low, moderate, budgetHigh] = budgetFor(level);
+  // At low level, "hard" is "moderate" and there are no bosses
+  const lowLevel = isLowLevel(level);
+  const high = lowLevel ? moderate : budgetHigh;
   const inWorld = tags ? MONSTERS.filter(m => (m.tags || []).some(t => tags.includes(t))) : MONSTERS;
-  const pool = (inWorld.length >= 6 ? inWorld : MONSTERS).filter(m => m.xp > 0 && m.xp <= high && m.xp >= low / 8);
+  const pool = (inWorld.length >= 6 ? inWorld : MONSTERS).filter(m => m.xp > 0 && m.xp <= high && m.xp >= low / 8 && !(lowLevel && isBoss(m)));
   // Spread the picks over the whole CR range instead of only the weakest
   const sorted = [...pool].sort((a, b) => a.cr - b.cr || rng() - 0.5);
   const step = Math.max(1, sorted.length / MAX_CANDIDATES);
@@ -133,7 +149,8 @@ export function encounterCandidates(level, { tags = null, rng = Math.random } = 
   return {
     creatures: [...new Set(picks)].map(m => ({ id: m.id, name: m.name, cr: m.cr, xp: m.xp, type: m.type })),
     budget: { low, moderate, high },
-    partySize: Array.isArray(level) ? level.length : 1
+    partySize: Array.isArray(level) ? level.length : 1,
+    ...(lowLevel ? { lowLevel: true } : {})
   };
 }
 
@@ -158,17 +175,25 @@ const cleanText = (value, max) => (typeof value === 'string' ? value.trim().repl
  */
 export function resolveCombatRequest(request, level) {
   const list = Array.isArray(request?.enemigos) ? request.enemigos : [];
-  const cap = budgetFor(level)[2] * 1.5;
+  const lowLevel = isLowLevel(level);
+  const cap = lowLevel ? budgetFor(level)[1] : budgetFor(level)[2] * 1.5;
   const groups = [];
   list.slice(0, 4).forEach(entry => {
-    const base = getMonster(entry?.id);
+    const asked = getMonster(entry?.id);
+    // At low level a boss becomes one of its own (a goblin boss, a goblin warrior)
+    const base = lowLevel && isBoss(asked) ? underlingOf(asked, cap) : asked;
     if (!base) return;
     const name = cleanText(entry.nombre, NAME_MAX);
-    const elite = entry.elite === true;
+    const elite = entry.elite === true && !lowLevel;
     const monster = elite ? eliteVersion(base) : base;
     const count = name ? 1 : Math.max(1, Math.min(MAX_PER_GROUP, Math.round(Number(entry.cantidad) || 1)));
     groups.push({ monster, count, ...(name ? { name } : {}), ...(cleanText(entry.rasgo, TRAIT_MAX) ? { trait: cleanText(entry.rasgo, TRAIT_MAX) } : {}), ...(elite ? { elite } : {}) });
   });
+  // At low level nobody leads: the creatures stronger than the weakest kind are left out
+  if (lowLevel && groups.length > 1) {
+    const weakest = Math.min(...groups.map(g => g.monster.cr));
+    for (let i = groups.length - 1; i >= 0; i--) if (groups[i].monster.cr > weakest) groups.splice(i, 1);
+  }
   // Too much for the party: remove creatures from the biggest groups first, keep at least one
   const total = () => encounterXp(groups);
   while (total() > cap && groups.reduce((n, g) => n + g.count, 0) > 1) {
@@ -177,4 +202,10 @@ export function resolveCombatRequest(request, level) {
     else groups.splice(groups.findIndex(g => g === groups.reduce((a, b) => (a.monster.xp >= b.monster.xp ? a : b))), 1);
   }
   return groups;
+}
+
+/** The strongest creature of the same kind as a boss (not a boss) within the XP cap. */
+function underlingOf(boss, cap) {
+  const kin = MONSTERS.filter(m => m.type === boss.type && !isBoss(m) && m.xp > 0 && m.xp <= Math.min(cap, boss.xp));
+  return kin.sort((a, b) => b.xp - a.xp || a.id.localeCompare(b.id))[0] || null;
 }
