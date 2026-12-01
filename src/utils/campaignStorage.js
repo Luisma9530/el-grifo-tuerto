@@ -8,6 +8,7 @@ import { normalizeShops } from './shops';
 import { normalizeConditions } from './conditions';
 import { normalizeSnapshots } from './combatSnapshots';
 import { normalizeQuests } from './quests';
+import { initFog } from './mapFog';
 
 import { CAMPAIGNS_STORAGE_KEY, getActiveCampaignId, setActiveCampaignId } from './campaignIndex';
 
@@ -53,6 +54,10 @@ export function generateCampaignId() {
  * party of one (the hero's gold is the purse) and a fight in progress is
  * converted to the party format, so nothing is lost. `character` is still
  * saved: the first member, with the purse, for the lists of saved campaigns.
+ *
+ * The fog of war of the map (see mapFog.js): a world without `knownNodeIds`
+ * knows the places where the party is and those named in the chronicle, the
+ * diary or the summary (the places they have been).
  */
 export function migrateCampaign(campaign) {
   if (!campaign || typeof campaign !== 'object') return campaign;
@@ -79,8 +84,15 @@ export function migrateCampaign(campaign) {
         renamed.members.map(m => m.id)
       )]))
     : undefined;
+  const texts = [
+    ...(Array.isArray(campaign.messages) ? campaign.messages.map(m => m?.text) : []),
+    ...(Array.isArray(campaign.events) ? campaign.events : []),
+    campaign.summary
+  ].filter(t => typeof t === 'string');
+  const world = initFog(campaign.world, renamed, texts);
   return {
     ...campaign,
+    ...(world ? { world } : {}),
     party: renamed,
     character: memberSheet(renamed, renamed.members[0].id),
     encounter,

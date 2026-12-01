@@ -3,26 +3,58 @@ import { Store, Map as MapIcon, Flag, ScrollText } from 'lucide-react';
 import { QuestJournal } from './lazyParts';
 import { currentNode, shopsAt, SHOP_TYPES } from '../../utils/shops';
 import { unseenQuestCount } from '../../utils/quests';
+import { canTravelTo, isKnown } from '../../utils/mapFog';
+
+const UNKNOWN_NAME = 'Lugar desconocido';
+
+/** A member on the map: their initial on their colour (yours with a white ring). */
+function MemberToken({ member }) {
+  return (
+    <span
+      title={`${member.name}${member.mine ? ' (tuyo)' : ''}`}
+      style={{ backgroundColor: member.color }}
+      className={`w-4 h-4 shrink-0 rounded-full text-[9px] leading-none font-bold text-stone-950 flex items-center justify-center border ${
+        member.mine ? 'border-white ring-1 ring-white/60' : 'border-stone-900 opacity-80'
+      }`}
+    >
+      {member.initial}
+    </span>
+  );
+}
 
 /**
  * `onOpenShop(type)`: open a shop of the current location.
  * `shopsLocked`: why the shops can't be opened now (a fight...), or null.
  * Three tabs: the map (with the shops of the place), the quests and the campaign diary.
- * A party apart (see splitParty.js): `markers` [{ nodeId, label, current }] show where
- * each group this screen follows is, `meetingNodeId` the meeting point once this scene
- * has a reason to go there, `travelLocked` why travelling has to wait.
+ * The map (see mapFog.js): places the party does not know yet show as unknown (an
+ * unknown place next to a known one along the road can be explored by travelling
+ * there); `members` [{ id, name, initial, color, nodeId, mine }] (memberMarkers) are
+ * drawn as tokens where each one is, also when the party is apart (see splitParty.js).
+ * `meetingNodeId` is the meeting point once this scene has a reason to go there,
+ * `travelLocked` why travelling has to wait.
  */
 export default function WorldMapPanel({
   world, onTravelToNode, summary = '', events = [], onOpenShop, shopsLocked = null,
   quests = [], onAbandonQuest = () => {}, onQuestSeen = () => {},
-  markers = [], meetingNodeId = null, travelLocked = null
+  members = [], meetingNodeId = null, travelLocked = null
 }) {
   const [tab, setTab] = useState('map'); // 'map' | 'quests' | 'diary'
   const travel = node => {
-    if (travelLocked || node.status === 'current' || node.status === 'locked') return;
+    if (travelLocked || !canTravelTo(world, node)) return;
     onTravelToNode(node);
   };
-  const othersAt = nodeId => markers.filter(m => m.nodeId === nodeId && !m.current).map(m => m.label);
+  const known = node => isKnown(world, node.id);
+  const membersAt = nodeId => members.filter(m => m.nodeId === nodeId);
+  const apartMembers = new Set(members.map(m => m.nodeId)).size > 1;
+  const placeName = nodeId => {
+    const node = world.mapNodes.find(n => n.id === nodeId);
+    return node ? (known(node) ? node.name : UNKNOWN_NAME) : '';
+  };
+  const nodeTitle = node => {
+    const who = membersAt(node.id).map(m => m.name);
+    const base = known(node) ? `${node.name} - ${node.desc}` : `${UNKNOWN_NAME}${canTravelTo(world, node) ? ' · puedes explorarlo' : ''}`;
+    return `${base}${who.length ? ` · Aquí: ${who.join(', ')}` : ''}${node.id === meetingNodeId ? ' · Punto de encuentro' : ''}`;
+  };
   const here = currentNode(world);
   const shops = shopsAt(here, world);
   const news = unseenQuestCount(quests);
@@ -85,17 +117,18 @@ export default function WorldMapPanel({
         <div className="relative w-full h-52 rounded-2xl bg-[#181320] border-2 border-amber-900/40 p-3 overflow-hidden shadow-inner flex items-center justify-center">
           {/* Decorative parchment background grid */}
           <div className="absolute inset-0 opacity-15 bg-[radial-gradient(#d97706_1px,transparent_1px)] [background-size:16px_16px]" />
-          
+
           {/* Compass rose decorative overlay */}
           <div className="absolute top-2 right-2 text-amber-600/30 text-2xl select-none font-cinzel">
             ✦ N
           </div>
 
-          {/* SVG Connection Lines between nodes */}
+          {/* SVG Connection Lines between nodes (roads into the unknown are faint) */}
           <svg className="absolute inset-0 w-full h-full pointer-events-none">
             {world.mapNodes.map((node, i) => {
               if (i === 0) return null;
               const prev = world.mapNodes[i - 1];
+              const dim = node.status === 'locked' || !known(node) || !known(prev);
               return (
                 <line
                   key={`line-${i}`}
@@ -103,10 +136,10 @@ export default function WorldMapPanel({
                   y1={`${prev.y}%`}
                   x2={`${node.x}%`}
                   y2={`${node.y}%`}
-                  stroke={node.status === 'locked' ? '#382c46' : '#d97706'}
+                  stroke={dim ? '#382c46' : '#d97706'}
                   strokeWidth="2"
-                  strokeDasharray={node.status === 'locked' ? '4 4' : '2 2'}
-                  opacity={node.status === 'locked' ? 0.3 : 0.7}
+                  strokeDasharray={dim ? '4 4' : '2 2'}
+                  opacity={dim ? 0.35 : 0.7}
                 />
               );
             })}
@@ -116,50 +149,77 @@ export default function WorldMapPanel({
           {world.mapNodes.map((node) => {
             const isCurrent = node.status === 'current';
             const isLocked = node.status === 'locked';
+            const isKnownNode = known(node);
+            const reachable = canTravelTo(world, node);
+            const present = membersAt(node.id);
 
             return (
               <div
                 key={node.id}
                 style={{ left: `${node.x}%`, top: `${node.y}%` }}
                 onClick={() => travel(node)}
-                title={`${node.name} - ${node.desc}${othersAt(node.id).length ? ` · Aquí: ${othersAt(node.id).join(', ')}` : ''}${node.id === meetingNodeId ? ' · Punto de encuentro' : ''}`}
-                className={`absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer group transition-all ${
-                  isLocked ? 'cursor-not-allowed opacity-50' : 'hover:scale-125'
-                }`}
+                title={nodeTitle(node)}
+                className={`absolute -translate-x-1/2 -translate-y-1/2 group transition-all ${
+                  reachable && !travelLocked ? 'cursor-pointer hover:scale-125' : isCurrent ? '' : 'cursor-not-allowed'
+                } ${isKnownNode && isLocked ? 'opacity-50' : ''}`}
               >
                 {/* Node icon / beacon */}
                 <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs shadow-md border ${
-                  isCurrent 
-                    ? 'bg-amber-600 border-yellow-300 text-stone-950 ring-4 ring-amber-500/30 font-bold' 
+                  isCurrent
+                    ? 'bg-amber-600 border-yellow-300 text-stone-950 ring-4 ring-amber-500/30 font-bold'
+                    : !isKnownNode
+                    ? `bg-stone-950/80 border-dashed text-stone-500 ${reachable ? 'border-stone-500' : 'border-stone-800 opacity-60'}`
                     : isLocked
                     ? 'bg-stone-900 border-stone-700 text-stone-500'
                     : 'bg-[#241a2e] border-amber-600/70 text-amber-300'
                 }`}>
-                  {isCurrent ? '📍' : isLocked ? '🔒' : node.id === meetingNodeId ? '🧭' : othersAt(node.id).length ? '👥' : '🏛️'}
+                  {isCurrent ? '📍' : !isKnownNode ? '❔' : isLocked ? '🔒' : node.id === meetingNodeId ? '🧭' : '🏛️'}
                 </div>
 
+                {/* Who is there: one token per member (yours with a white ring) */}
+                {present.length > 0 && (
+                  <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 flex -space-x-1 pointer-events-none">
+                    {present.map(m => <MemberToken key={m.id} member={m} />)}
+                  </div>
+                )}
+
                 {/* Node name tooltip on hover */}
-                <div className="absolute top-9 left-1/2 -translate-x-1/2 hidden group-hover:block z-20 whitespace-nowrap px-2 py-1 rounded bg-stone-950 border border-amber-600/50 text-[10px] text-amber-200 shadow-xl pointer-events-none">
-                  {node.name}
+                <div className="absolute top-10 left-1/2 -translate-x-1/2 hidden group-hover:block z-20 whitespace-nowrap px-2 py-1 rounded bg-stone-950 border border-amber-600/50 text-[10px] text-amber-200 shadow-xl pointer-events-none">
+                  {isKnownNode ? node.name : UNKNOWN_NAME}
                 </div>
               </div>
             );
           })}
         </div>
 
+        {/* Who is who: each member's colour and where they are */}
+        {members.length > 0 && (
+          <ul className="flex flex-wrap gap-x-3 gap-y-1 -mt-2" aria-label="Dónde está cada uno">
+            {members.map(m => (
+              <li key={m.id} className="flex items-center gap-1.5 text-[10px] text-stone-300">
+                <MemberToken member={m} />
+                <span className={m.mine ? 'font-semibold text-stone-100' : ''}>{m.name}{m.mine && members.some(o => !o.mine) ? ' (tú)' : ''}</span>
+                {apartMembers && <span className="text-stone-500">· {placeName(m.nodeId)}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+
         {/* Current Location & Explored Nodes list */}
         <details>
           <summary className="cursor-pointer select-none text-[11px] font-mono uppercase text-stone-400 tracking-wider mb-2 hover:text-amber-300">
-            Lugares conocidos ({world.mapNodes.filter(n => n.status !== 'locked').length})
+            Lugares conocidos ({world.mapNodes.filter(known).length} de {world.mapNodes.length})
           </summary>
           <div className="space-y-2">
-            {world.mapNodes.map((node) => (
+            {world.mapNodes.filter(n => known(n) || canTravelTo(world, n)).map((node) => (
               <div
                 key={node.id}
                 onClick={() => travel(node)}
                 className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-2 transition-colors ${
                   node.status === 'current'
                     ? 'bg-amber-950/40 border-amber-500/60 text-amber-200'
+                    : !known(node)
+                    ? 'bg-stone-950/40 border-dashed border-stone-700 hover:border-amber-600/40 cursor-pointer text-stone-400'
                     : node.status === 'locked'
                     ? 'bg-stone-900/40 border-stone-800 text-stone-500'
                     : 'bg-[#17131f] border-stone-800 hover:border-amber-600/40 cursor-pointer text-stone-300'
@@ -168,17 +228,22 @@ export default function WorldMapPanel({
                 <div>
                   <div className="font-cinzel font-bold text-xs flex items-center gap-1.5">
                     {node.status === 'current' && <span className="text-amber-400">● Actual:</span>}
-                    <span>{node.name}</span>
+                    <span>{known(node) ? node.name : UNKNOWN_NAME}</span>
                   </div>
                   <p className="text-[10px] text-stone-400 mt-0.5 leading-tight">
-                    {node.desc}
+                    {known(node) ? node.desc : 'Un camino que nadie del grupo ha recorrido todavía.'}
                   </p>
                   {node.id === meetingNodeId && <p className="text-[10px] text-emerald-300 mt-0.5">🧭 Punto de encuentro: allí os llevan vuestros motivos.</p>}
-                  {othersAt(node.id).length > 0 && <p className="text-[10px] text-sky-300 mt-0.5">👥 Aquí: {othersAt(node.id).join(', ')}</p>}
+                  {membersAt(node.id).length > 0 && (
+                    <p className="text-[10px] text-sky-300 mt-0.5 flex items-center gap-1">
+                      <span className="flex -space-x-1">{membersAt(node.id).map(m => <MemberToken key={m.id} member={m} />)}</span>
+                      {membersAt(node.id).map(m => m.name).join(', ')}
+                    </p>
+                  )}
                 </div>
-                {node.status === 'discovered' && !travelLocked && (
+                {canTravelTo(world, node) && !travelLocked && (
                   <button className="text-[10px] text-amber-400 hover:text-amber-300 font-bold shrink-0 self-center">
-                    Viajar →
+                    {known(node) ? 'Viajar →' : 'Explorar →'}
                   </button>
                 )}
               </div>
