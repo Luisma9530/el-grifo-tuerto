@@ -11,6 +11,7 @@ import DiceOverlay from './components/DiceOverlay';
 import OpenedOnce from './components/OpenedOnce';
 import LoadingScreen from './components/LoadingScreen';
 import { onlineConfig } from './online/transport';
+import { supabaseSettings, hasStoredSession, isAuthRedirect } from './online/supabaseClient';
 import { normalizeCode } from './online/room';
 import { storedPlayerName, storePlayerName } from './online/playerName';
 import { PRESET_WORLDS, PRESET_CHARACTERS } from './data/gameData';
@@ -53,6 +54,16 @@ const linkedRoom = () => {
   }
 };
 
+// Back from a sign-in link (magic link or Google): the campaigns window opens
+// to show the account and the cloud saves
+const signInReturn = () => {
+  try {
+    return Boolean(supabaseSettings()) && isAuthRedirect(window.location.hash, window.location.search);
+  } catch {
+    return false;
+  }
+};
+
 export default function App() {
   const [currentView, setCurrentView] = useState('landing'); // 'landing' | 'app' | 'guest'
   const [activeWorld, setActiveWorld] = useState(PRESET_WORLDS[0]);
@@ -69,7 +80,7 @@ export default function App() {
   const [isWorldForgeOpen, setIsWorldForgeOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isGeminiConnectOpen, setIsGeminiConnectOpen] = useState(false);
-  const [isCampaignsOpen, setIsCampaignsOpen] = useState(false);
+  const [isCampaignsOpen, setIsCampaignsOpen] = useState(() => signInReturn());
   const [worldSavesTarget, setWorldSavesTarget] = useState(null); // world whose save slots are shown
   // New campaign waiting for its party: { world, title, members, wizard } (the wizard is open while `wizard`)
   const [pendingCampaign, setPendingCampaign] = useState(null);
@@ -203,6 +214,16 @@ export default function App() {
       loadCampaignTools().catch(() => {});
     });
   }, [isCreatingParty]);
+
+  // A session open in this browser (optional account): start it when idle, so
+  // the game's auto-upload of cloud campaigns has it ready. Without one, the
+  // Supabase library is not loaded here.
+  useEffect(() => {
+    if (!supabaseSettings() || !hasStoredSession()) return undefined;
+    return whenIdle(() => {
+      import('./cloud/cloudAccount').then(m => m.startCloudAccount()).catch(() => {});
+    });
+  }, []);
 
   // A shared room link opens the player's table next
   useEffect(() => {

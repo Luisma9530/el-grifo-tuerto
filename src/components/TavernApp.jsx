@@ -76,6 +76,7 @@ import { CombatView, LevelUpModal, ShopModal, HostRoomDrawer, preloadGameParts }
 import OpenedOnce from './OpenedOnce';
 import { whenIdle } from '../utils/lazyWithPreload';
 import OnlineToast from './online/OnlineToast';
+import { scheduleCloudSync } from '../cloud/autoSync';
 
 // The bestiary (and its builder) is only needed when a fight is being prepared
 // The bestiary is big: loaded the first time Duncan may start a fight
@@ -364,6 +365,8 @@ export default function TavernApp({
     });
     if (saved) {
       setSaveStatus('saved');
+      // Campaigns already in the cloud (signed in) are uploaded a little later
+      scheduleCloudSync(saved);
     } else {
       setSaveStatus(isQuotaError(getLastSaveError()) ? 'quota' : 'error');
     }

@@ -3,7 +3,7 @@ import { formatCoins } from '../utils/items';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { 
   X, BookOpen, Plus, Download, Upload, Trash2, Copy, Play, 
-  Clock, Shield, Coins, Sparkles, Check, AlertCircle, FileText 
+  Clock, Shield, Coins, Sparkles, Check, AlertCircle, CloudUpload, Loader2
 } from 'lucide-react';
 import { 
   getAllCampaigns, 
@@ -16,6 +16,13 @@ import {
 import { getLastBackupAt } from '../utils/backupReminder';
 import { formatLastPlayed } from '../utils/saveSlots';
 import { PRESET_WORLDS } from '../data/gameData';
+import { supabaseSettings } from '../online/supabaseClient';
+import { useCloudSaves } from '../cloud/useCloudSaves';
+import { removeCloudLink } from '../cloud/cloudSaves';
+import { CloudAccountBox, CloudCampaignList, CloudConflictDialog } from './cloud/CloudSaves';
+
+// The account and cloud saves exist only where Supabase is configured
+const CLOUD_ENABLED = Boolean(supabaseSettings());
 
 export default function CampaignsModal({ 
   isOpen, 
@@ -53,6 +60,18 @@ export default function CampaignsModal({
     setTimeout(() => setNotification(null), 3500);
   };
 
+  const cloud = useCloudSaves({
+    enabled: isOpen && CLOUD_ENABLED,
+    localCampaigns: campaigns,
+    onLocalChanged: refreshCampaigns,
+    onPlay: (camp) => {
+      if (!camp) return;
+      onSelectCampaign?.(camp);
+      onClose();
+    },
+    notify: showNotification
+  });
+
   if (!isOpen) return null;
 
   // Handle Delete
@@ -60,6 +79,8 @@ export default function CampaignsModal({
     e.stopPropagation();
     if (window.confirm(`¿Seguro que deseas eliminar la campaña "${campaign.title}"? Esta acción no se puede deshacer a menos que tengas un backup JSON.`)) {
       deleteCampaign(campaign.id);
+      // The cloud copy (if any) stays; this browser just forgets it was synced
+      removeCloudLink(campaign.id);
       refreshCampaigns();
       showNotification('Campaña eliminada.', 'info');
     }
@@ -141,7 +162,7 @@ export default function CampaignsModal({
                 </span>
               </div>
               <p className="text-xs text-stone-400 font-mono">
-                MEMORIA PERSISTENTE LOCAL & BACKUPS JSON
+                {CLOUD_ENABLED ? 'GUARDADO LOCAL, BACKUPS JSON Y NUBE OPCIONAL' : 'MEMORIA PERSISTENTE LOCAL & BACKUPS JSON'}
               </p>
             </div>
           </div>
@@ -299,6 +320,17 @@ export default function CampaignsModal({
             </div>
           ) : null}
 
+          {/* Optional account and cloud saves */}
+          {CLOUD_ENABLED && !isCreatingNew && (
+            <div className="space-y-3">
+              <CloudAccountBox account={cloud.account} />
+              {cloud.signedIn && <CloudCampaignList cloud={cloud} />}
+              {cloud.signedIn && campaigns.length > 0 && (
+                <h4 className="font-cinzel text-sm font-bold text-amber-200 pt-2">En este navegador</h4>
+              )}
+            </div>
+          )}
+
           {/* Campaign Cards List */}
           {campaigns.length === 0 && !isCreatingNew ? (
             <div className="py-12 px-4 text-center rounded-xl border border-dashed border-stone-800 bg-[#16121d]/50">
@@ -429,6 +461,20 @@ export default function CampaignsModal({
                             <Download className="w-3.5 h-3.5" />
                           </button>
 
+                          {cloud.signedIn && (
+                            <button
+                              onClick={(e) => { e.stopPropagation(); cloud.uploadLocal(camp); }}
+                              disabled={Boolean(cloud.busyId)}
+                              className="p-2 rounded-lg bg-stone-900 hover:bg-sky-950/50 border border-stone-800 hover:border-sky-800/60 text-stone-400 hover:text-sky-300 transition-colors disabled:opacity-50"
+                              title="Guardar esta partida en la nube"
+                              aria-label={`Guardar «${camp.title}» en la nube`}
+                            >
+                              {cloud.busyId === camp.id
+                                ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                : <CloudUpload className="w-3.5 h-3.5" />}
+                            </button>
+                          )}
+
                           <button
                             onClick={(e) => handleDuplicate(camp, e)}
                             className="p-2 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-800 text-stone-400 hover:text-stone-200 transition-colors"
@@ -458,7 +504,11 @@ export default function CampaignsModal({
 
         {/* Modal Footer info note */}
         <div className="p-4 bg-[#110e17] border-t border-stone-800 text-center text-xs text-stone-500 font-mono">
-          <span>🔒 Privacidad 100% local: las partidas se almacenan en el navegador. Usa "Exportar JSON" para crear copias o llevarlas a otro dispositivo.</span>
+          <span>
+            {cloud.signedIn
+              ? '☁️ Las partidas que subas a la nube se actualizan solas mientras juegas con la sesión iniciada. El resto se queda solo en este navegador.'
+              : '🔒 Las partidas se almacenan en el navegador. Usa "Exportar JSON" para crear copias o llevarlas a otro dispositivo.'}
+          </span>
           <span className={`block mt-1 ${lastBackupAt ? 'text-stone-400' : 'text-amber-500/80'}`}>
             {lastBackupAt
               ? `Última copia de seguridad: ${formatLastPlayed(lastBackupAt).toLowerCase()}`
@@ -467,6 +517,7 @@ export default function CampaignsModal({
         </div>
 
       </div>
+      <CloudConflictDialog conflict={cloud.conflict} onChoose={cloud.resolveConflict} onCancel={cloud.cancelConflict} />
     </div>
   );
 }

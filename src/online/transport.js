@@ -12,6 +12,7 @@
 // assertNoSecrets before it leaves (no Gemini key can be sent).
 
 import { assertNoSecrets } from './security';
+import { getSupabaseClient } from './supabaseClient';
 
 /** Largest message accepted from the network (characters). */
 export const MAX_MESSAGE_CHARS = 250_000;
@@ -153,16 +154,10 @@ export function createLocalTransport({
 
 /**
  * Supabase Realtime: one channel per room, Broadcast + Presence, no database.
- * The library is loaded only when a room is opened.
+ * Uses the page's shared client (supabaseClient.js), loaded only when needed.
  */
-export async function createSupabaseTransport({ code, selfId, meta = {}, url, anonKey }) {
+export async function createSupabaseTransport({ code, selfId, meta = {}, client }) {
   const hub = makeHub();
-  const { createClient } = await import('@supabase/supabase-js');
-  const client = createClient(url, anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-    // Client-side cap, well under the free plan's limits
-    realtime: { params: { eventsPerSecond: 8 } }
-  });
   const channel = client.channel(`${CHANNEL_PREFIX}:${code}`, {
     config: { broadcast: { self: false, ack: false }, presence: { key: selfId } }
   });
@@ -209,11 +204,7 @@ export async function createSupabaseTransport({ code, selfId, meta = {}, url, an
 export async function connectTransport({ kind, code, selfId, meta }) {
   if (kind === 'local') return createLocalTransport({ code, selfId, meta });
   if (kind === 'supabase') {
-    return createSupabaseTransport({
-      code, selfId, meta,
-      url: import.meta.env.VITE_SUPABASE_URL,
-      anonKey: import.meta.env.VITE_SUPABASE_ANON_KEY
-    });
+    return createSupabaseTransport({ code, selfId, meta, client: await getSupabaseClient() });
   }
   throw new Error('El juego online no está configurado en este sitio.');
 }
