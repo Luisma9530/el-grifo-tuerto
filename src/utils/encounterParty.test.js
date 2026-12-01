@@ -76,9 +76,10 @@ describe('a party in combat', () => {
 
   it('a hero at 0 HP falls unconscious, loses their turns, and the others go on', () => {
     const party = [{ ...fighter('Brega', 'a'), hp: 3 }, fighter('Tora', 'b')];
-    // Ogre first (20-1), then Brega (2+2), Tora (1+2). The ogre picks Brega (d2 = 1) and hits.
+    // Ogre first (20-1), then Brega (2+2), Tora (1+2). The ogre (a brute) picks
+    // the most wounded hero, Brega, without a die, and hits.
     const enc = createEncounter([{ monster: ogre }], party, dice(20, 2, 1));
-    const res = runEnemyTurns(enc, party, dice(1, 15, 5, 5));
+    const res = runEnemyTurns(enc, party, dice(15, 5, 5));
     const brega = res.heroes.find(h => h.id === 'a');
     expect(brega.hp).toBe(0);
     expect(hasCondition(brega, 'inconsciente')).toBe(true);
@@ -92,8 +93,9 @@ describe('a party in combat', () => {
   it('the fight is lost only when the whole party is down', () => {
     const party = [{ ...fighter('Brega', 'a'), hp: 1 }, { ...fighter('Tora', 'b'), hp: 1 }];
     const enc = createEncounter([{ monster: ogre }], party, dice(20, 2, 1));
-    // The ogre fells one hero per round
+    // The ogre fells one hero per round (equally hurt: a d2 picks Brega)
     const res = runEnemyTurns(enc, party, dice(1, 15, 5, 5));
+    expect(res.heroes.find(h => h.id === 'a').hp).toBe(0);
     expect(res.encounter.status).toBe('active');
     const tora = playerAction(res.encounter, res.heroes, { type: 'endTurn' }, dice(20, 5, 5));
     expect(tora.encounter.status).toBe('defeat');
