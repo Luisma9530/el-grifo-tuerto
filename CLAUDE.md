@@ -57,7 +57,7 @@ Los componentes React solo llaman a esas funciones. `src/data` son tablas del SR
 | XP y niveles | `utils/leveling.js`, `utils/characterLevel.js`, `data/progression.js`, UI `LevelUpModal.jsx` |
 | Creación de personaje | `utils/characterBuilder.js`, `data/srd.js`, `components/wizard/` |
 | Zonas de inicio por origen | `utils/origins.js`, `data/startZones.js` |
-| Mundos y mapa | `data/gameData.js` (`PRESET_WORLDS`, `PRESET_CHARACTERS`), `components/game/WorldMapPanel.jsx`, `components/WorldForgeModal.jsx`; viajes en `TavernApp.handleTravelToNode` |
+| Mundos y mapa | `data/gameData.js` (`PRESET_WORLDS`, `PRESET_CHARACTERS`), `components/game/WorldMapPanel.jsx`, `components/WorldForgeModal.jsx`; viajes en `TavernApp.handleTravelToNode`; niebla de guerra y fichas de cada miembro en `utils/mapFog.js` (`world.knownNodeIds`) |
 | Bestiario | `data/monsters.js`, `utils/bestiary.js` |
 | Online (salas) | `src/online/`: `transport.js` (Supabase o local, `onlineConfig`), `session.js` (anfitrión e invitado sin React), `useOnlineRoom.js` (hooks), `room.js` (sala, asientos, votos, cola, chat), `protocol.js` (`sanitizeIntent`, `applyIntent`), `snapshot.js` (qué se comparte), `security.js` (firmas ECDSA, `assertNoSecrets`), `actions.js`, `newHero.js`, `ownChanges.js` |
 | Préstamo de claves Gemini | `online/keyLending.js` (ECDH + AES-GCM cifrado al anfitrión, solo en memoria), `utils/sceneKeys.js`, UI `components/online/KeyLendingPanel.jsx` |

@@ -32,6 +32,12 @@
 // (its own queue, its call to Duncan, its fight; see laneQueue), one action at a
 // time within the group.
 //
+// Who knows whom (party.acquaintances: pairs of member ids, [[a, b], ...]): those
+// who are together know each other, and once two groups meet they keep knowing
+// each other even if they split again. Online, a player sees on the map only
+// their characters and those they know (see mapFog.js). `meetCurrent` adds the
+// pairs of those together now; older saves start from there.
+//
 // When a group arrives where another one is, both become a single group (the
 // purses are added up). When only one group is left, the split ends and the
 // party plays together as usual.
@@ -45,6 +51,55 @@ const MAX_SUGGESTIONS = 4;
 
 let counter = 0;
 const newGroupId = () => `g_${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+
+// ---------------------------------------------------------------- who knows whom
+
+const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+/** The saved pairs, valid and once each, among `memberIds`. */
+export function cleanAcquaintances(list, memberIds = []) {
+  const ids = new Set(memberIds);
+  const seen = new Set();
+  const out = [];
+  (Array.isArray(list) ? list : []).forEach(pair => {
+    if (!Array.isArray(pair) || pair.length !== 2) return;
+    const [a, b] = pair;
+    if (typeof a !== 'string' || typeof b !== 'string' || a === b || !ids.has(a) || !ids.has(b)) return;
+    const key = pairKey(a, b);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(a < b ? [a, b] : [b, a]);
+  });
+  return out;
+}
+
+/** Whether two members know each other (everyone knows themself). */
+export function knows(party, a, b) {
+  if (a === b) return true;
+  const key = pairKey(a, b);
+  return (party?.acquaintances || []).some(([x, y]) => pairKey(x, y) === key);
+}
+
+/**
+ * The party where those who are together now know each other (all of them,
+ * when the party is not apart). The same party when nothing changes.
+ */
+export function meetCurrent(party) {
+  const all = (party?.members || []).map(m => m.id);
+  if (!all.length) return party;
+  const current = cleanAcquaintances(party.acquaintances, all);
+  const seen = new Set(current.map(([a, b]) => pairKey(a, b)));
+  const together = isSplit(party) ? party.split.groups.map(g => g.memberIds.filter(id => all.includes(id))) : [all];
+  const added = [];
+  together.forEach(ids => ids.forEach((a, i) => ids.slice(i + 1).forEach(b => {
+    const key = pairKey(a, b);
+    if (seen.has(key)) return;
+    seen.add(key);
+    added.push(a < b ? [a, b] : [b, a]);
+  })));
+  const same = !added.length && Array.isArray(party.acquaintances) && current.length === party.acquaintances.length;
+  return same ? party : { ...party, acquaintances: [...current, ...added] };
+}
 
 export const isSplit = party => Array.isArray(party?.split?.groups) && party.split.groups.length > 1;
 export const groupsOf = party => (isSplit(party) ? party.split.groups : []);
@@ -206,9 +261,10 @@ export function startApart(party, assignments, { gold = {}, meetingNodeId = null
     turns: 0,
     suggestions: []
   }));
-  const base = { ...party, startMode: ORIGINS_MODE };
-  if (groups.length <= 1) return { ...base, gold: party.gold };
-  return tidySplit({ ...base, gold: 0, split: { groups, meetingNodeId, spotlight: { groupId: groups[0].id, count: 0 } } });
+  // Nobody knows the others yet, only those who start together
+  const base = { ...party, startMode: ORIGINS_MODE, acquaintances: [] };
+  if (groups.length <= 1) return meetCurrent({ ...base, gold: party.gold });
+  return meetCurrent(tidySplit({ ...base, gold: 0, split: { groups, meetingNodeId, spotlight: { groupId: groups[0].id, count: 0 } } }));
 }
 
 /**

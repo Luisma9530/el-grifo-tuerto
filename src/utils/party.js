@@ -9,6 +9,10 @@
 //   it would hold a player id.
 // - activeId: the member who acts outside combat (the selector next to the text
 //   box). In combat, whoever has the turn acts.
+// - color: each member's colour on the map (one of PARTY_COLORS). It is given when
+//   they join (the first one nobody has) and never changes, even if someone leaves;
+//   older saves get them by their order.
+// - acquaintances: who knows whom (see splitParty.js, `meetCurrent`).
 // - gold: the party's purse, shared by everyone (shops, rooms, rewards, loot).
 //   Members don't keep gold of their own: `memberSheet` hands a sheet with the
 //   purse in `gold` to the functions that read or spend it, and `updateMember`
@@ -23,11 +27,40 @@ import { normalizeConditions } from './conditions';
 import { addItem, roundCoins, formatCoins } from './items';
 import { addXp, canLevelUp } from './leveling';
 import { characterLevel } from './characterLevel';
-import { normalizeSplit, tidySplit } from './splitParty';
+import { normalizeSplit, tidySplit, meetCurrent, cleanAcquaintances } from './splitParty';
 
 export const MAX_PARTY = 4;
 /** Who controls a member: today always the local player. */
 export const LOCAL_CONTROLLER = 'local';
+
+/** One colour per seat of the party (MAX_PARTY = 4); the rest are spares. */
+export const PARTY_COLORS = ['#f59e0b', '#38bdf8', '#a78bfa', '#34d399', '#f472b6', '#f87171'];
+
+/**
+ * The party with a colour for every member: those without a valid one (or with
+ * one another member already had) get the first colour nobody has, in order.
+ * The same party when nothing changes.
+ */
+export function withColors(party) {
+  const list = party?.members || [];
+  const taken = new Set();
+  let changed = false;
+  const fixed = list.map(m => {
+    if (PARTY_COLORS.includes(m.color) && !taken.has(m.color)) {
+      taken.add(m.color);
+      return m;
+    }
+    return null;
+  });
+  const members = list.map((m, i) => {
+    if (fixed[i]) return m;
+    const color = PARTY_COLORS.find(c => !taken.has(c)) || PARTY_COLORS[i % PARTY_COLORS.length];
+    taken.add(color);
+    changed = true;
+    return { ...m, color };
+  });
+  return changed ? { ...party, members } : party;
+}
 
 let counter = 0;
 export const newMemberId = () => `pc_${Date.now().toString(36)}_${(counter++).toString(36)}${Math.random().toString(36).slice(2, 5)}`;
@@ -58,7 +91,7 @@ export function createParty(characters, { gold = null } = {}) {
   const members = [];
   list.forEach(c => members.push(toMember(c, members.map(m => m.id))));
   const purse = gold != null ? gold : list.reduce((sum, c) => sum + (Number(c.gold) || 0), 0);
-  return { members, activeId: members[0]?.id || null, gold: roundCoins(Math.max(0, purse)) };
+  return meetCurrent(withColors({ members, activeId: members[0]?.id || null, gold: roundCoins(Math.max(0, purse)) }));
 }
 
 /**
@@ -73,8 +106,10 @@ export function normalizeParty(campaign) {
     saved.members.filter(m => m && typeof m === 'object').slice(0, MAX_PARTY)
       .forEach(m => members.push(toMember(m, members.map(x => x.id))));
     const activeId = members.some(m => m.id === saved.activeId) ? saved.activeId : members[0].id;
-    // Parties that started apart (see splitParty.js): their groups, checked against the members
-    return normalizeSplit({ members, activeId, gold: roundCoins(Math.max(0, Number(saved.gold) || 0)) }, saved);
+    // Parties that started apart (see splitParty.js): their groups, checked against the members;
+    // who knows whom (older saves: those who are together now)
+    const party = normalizeSplit({ members, activeId, gold: roundCoins(Math.max(0, Number(saved.gold) || 0)) }, saved);
+    return meetCurrent(withColors({ ...party, acquaintances: cleanAcquaintances(saved.acquaintances, members.map(m => m.id)) }));
   }
   const character = campaign?.character;
   if (!character || typeof character !== 'object') return null;
@@ -127,7 +162,7 @@ export function mergeHeroes(party, heroes = []) {
   const byId = new Map((heroes || []).map(h => [h.id, h]));
   return {
     ...party,
-    members: party.members.map(m => (byId.has(m.id) ? withoutGold({ ...byId.get(m.id), id: m.id, controlledBy: m.controlledBy }) : m))
+    members: party.members.map(m => (byId.has(m.id) ? withoutGold({ ...byId.get(m.id), id: m.id, controlledBy: m.controlledBy, ...(m.color ? { color: m.color } : {}) }) : m))
   };
 }
 
@@ -135,7 +170,8 @@ export function mergeHeroes(party, heroes = []) {
 export function addMember(party, character) {
   if (members(party).length >= MAX_PARTY) return { ok: false, error: `El grupo ya tiene ${MAX_PARTY} miembros.` };
   const member = toMember(character, members(party).map(m => m.id));
-  return { ok: true, party: { ...party, members: [...party.members, member] }, member };
+  const next = withColors({ ...party, members: [...party.members, member] });
+  return { ok: true, party: next, member: next.members[next.members.length - 1] };
 }
 
 /**
