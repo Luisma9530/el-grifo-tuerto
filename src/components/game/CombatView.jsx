@@ -16,7 +16,8 @@ const LOG_COLORS = {
   enemyHit: 'text-red-300', enemyCrit: 'text-red-200 font-semibold', enemyMiss: 'text-stone-500',
   duncan: 'text-amber-100/90 italic font-serif', injury: 'text-red-400 font-bold',
   condition: 'text-fuchsia-300', conditionEnd: 'text-teal-300', herodown: 'text-red-300 font-semibold',
-  surprise: 'text-orange-300 font-semibold', opening: 'text-yellow-200 font-semibold'
+  surprise: 'text-orange-300 font-semibold', opening: 'text-yellow-200 font-semibold',
+  tactic: 'text-orange-200/80 italic', enemyHeal: 'text-rose-300', enemySpell: 'text-red-300 font-semibold'
 };
 
 const ACTION_TABS = [

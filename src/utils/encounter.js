@@ -25,10 +25,14 @@
 // and at the end of a won fight they get up with 1 HP. The fight is lost only
 // when every hero is down.
 //
-// Enemy targets (simple and predictable): an enemy attacks the hero who hit it
-// last; if nobody has hit it (or that hero is down or can't be attacked, e.g.
-// it is charmed by them), it keeps the hero it attacked before, otherwise it
-// picks one at random among the conscious heroes it can attack.
+// Enemy tactics (enemyTactics.js, no dice and no AI): each creature picks its
+// target by its mind (beasts go for the closest, brutes for the most wounded,
+// cunning ones for the most dangerous or the weakest), ranged creatures and
+// casters step back from melee and shoot, casters spend their uses per fight on
+// healing, area and control spells, and a hurt or beaten group may break: a
+// morale check at half HP, another at a quarter, when its leader falls and when
+// most of the group is down. Undead and constructs never flee nor surrender. A hero
+// who attacks a creature in melee engages it (`engagedBy`).
 
 import { resolveAttack, attackOptions } from './combat';
 import { castSpell, parseDice, spellRows } from './spellcasting';
@@ -42,6 +46,9 @@ import {
 } from './conditions';
 import { actionsWithConditions } from '../data/monsterConditions';
 import { spellConditions } from '../data/spellConditions';
+import {
+  pickTarget, describeTarget, engagedWith, preferredRangedAttack, planSpells, spellUsesLeft, canPanic
+} from './enemyTactics';
 
 const mod = score => Math.floor(((Number(score) || 10) - 10) / 2);
 /** "14+3" or "7−2" */
@@ -57,6 +64,8 @@ export const heroUid = hero => hero?.id || PLAYER;
 /** Creatures that give up by running away rather than surrendering. */
 const FLEEING_TYPES = ['bestia', 'monstruosidad', 'dragón', 'elemental', 'planta', 'feérico'];
 export const MORALE_DC = 10;
+/** A creature at this fraction of its hit points or less checks its morale again. */
+export const DESPERATE_AT = 0.25;
 export { FLEE_DC } from './equipment';
 export const POTION_HEAL = '2d4+2';
 
@@ -779,12 +788,12 @@ function lostTurnReason(creature) {
 }
 
 /** Morale: a hurt creature (or one whose leader fell) may flee or surrender. */
-function moraleCheck(encounter, uid, rollDie, reason) {
+function moraleCheck(encounter, uid, rollDie, reason, flags = ['moraleChecked']) {
   const enemy = encounter.enemies.find(e => e.uid === uid);
-  if (!enemy || enemy.status !== 'active' || enemy.fearless || enemy.moraleChecked) return encounter;
+  if (!enemy || enemy.status !== 'active' || !canPanic(enemy) || enemy[flags[0]]) return encounter;
   const roll = rollDie(20);
   const total = roll + enemySaveBonus(enemy, 'sab');
-  let next = updateEnemy(encounter, uid, { moraleChecked: true });
+  let next = updateEnemy(encounter, uid, Object.fromEntries(flags.map(f => [f, true])));
   if (total >= MORALE_DC) {
     return pushLog(next, 'morale', `${enemy.name} ${reason} pero aguanta (moral ${withBonus(roll, total - roll)} = ${total} vs CD ${MORALE_DC}).`);
   }
@@ -819,13 +828,19 @@ function damageEnemy(encounter, heroes, uid, rawAmount, rollDie, byUid = null) {
     const others = activeEnemies(next);
     if (isLeader) {
       others.forEach(o => { next = moraleCheck(next, o.uid, rollDie, `ve caer a ${enemy.name}`); });
+    } else if (others.length && next.enemies.filter(e => e.status !== 'active').length * 2 > next.enemies.length) {
+      // Most of the group is out of the fight: the rest wonder whether it is worth it
+      others.forEach(o => { next = moraleCheck(next, o.uid, rollDie, 've caer a la mayoría de los suyos', ['routChecked']); });
     }
     return cleanupSources(next, heroes);
   }
   let hs = heroes;
   ({ encounter: next, heroes: hs } = conditionsAfterDamage(next, hs, uid, rollDie));
   // A creature that can't act can't run away either
-  if (hp <= enemy.maxHp / 2 && !isIncapacitated(next.enemies.find(e => e.uid === uid))) next = moraleCheck(next, uid, rollDie, 'está malherido');
+  if (!isIncapacitated(next.enemies.find(e => e.uid === uid))) {
+    if (hp <= enemy.maxHp * DESPERATE_AT) next = moraleCheck(next, uid, rollDie, 'está al borde de la muerte', ['desperateChecked', 'moraleChecked']);
+    else if (hp <= enemy.maxHp / 2) next = moraleCheck(next, uid, rollDie, 'está malherido');
+  }
   return cleanupSources(next, hs);
 }
 
@@ -1018,6 +1033,8 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     }
     if (attack.sneak) next = pushLog(next, 'hit', `Ataque Furtivo: +${attack.sneak.total} de daño.`);
     ({ encounter: next, heroes: hs } = revealHero(next, hs, uid));
+    // A melee attack engages the creature (a ranged one or a caster will step back)
+    if (!attack.ranged) next = updateEnemy(next, target.uid, { engagedBy: uid });
     ({ encounter: next, heroes: hs } = damageEnemy(next, hs, target.uid, attack.totalDamage, rollDie, uid));
   } else if (action.type === 'spell') {
     const effects = spellConditions(action.spellId);
@@ -1200,18 +1217,20 @@ const actionConditionIds = action => [...(action.onHit || []), ...(action.onFail
 
 const charmedByHero = (enemy, uid) => conditionsOf(enemy).some(c => c.id === 'encantado' && c.sourceUid === uid);
 
+/** The conscious heroes an enemy can attack (not the ones who charmed it). */
+const targetsFor = (heroes, enemy) => consciousHeroes(heroes).map(heroUid).filter(uid => !charmedByHero(enemy, uid));
+
 /**
- * The hero an enemy attacks now (see the rule at the top of the file), or null
- * when it can't attack anyone (every conscious hero charmed it). A die is rolled
- * only when there is more than one hero to choose from.
+ * The hero an enemy attacks now (see enemyTactics.js), or null when it can't
+ * attack anyone (every conscious hero charmed it). A new target chosen for a
+ * reason is logged.
+ * @returns {{ encounter, targetUid }}
  */
-function chooseTarget(encounter, heroes, enemy, rollDie) {
-  const candidates = consciousHeroes(heroes).map(heroUid).filter(uid => !charmedByHero(enemy, uid));
-  if (!candidates.length) return null;
-  if (enemy.targetUid && candidates.includes(enemy.targetUid)) return enemy.targetUid;
-  if (candidates.length === 1) return candidates[0];
-  const index = Math.min(candidates.length, Math.max(1, rollDie(candidates.length))) - 1;
-  return candidates[index];
+function chooseTarget(encounter, heroes, enemy) {
+  const pick = pickTarget(encounter, heroes, enemy, targetsFor(heroes, enemy));
+  if (!pick) return { encounter, targetUid: null };
+  const text = pick.switched && heroes.length > 1 ? describeTarget(enemy.name, heroOf(heroes, pick.uid).name, pick.reason) : null;
+  return { encounter: text ? pushLog(encounter, 'tactic', text, { uid: enemy.uid, target: pick.uid }) : encounter, targetUid: pick.uid };
 }
 
 function enemyAttack(encounter, enemy, attackAction, heroes, uid, rollDie) {
@@ -1319,6 +1338,12 @@ function chooseActions(enemy, hero, encounter) {
   if (preferred) return [preferred];
   const ready = actions.find(a => a.kind === 'save' && (!a.recharge || enemy.recharge[a.id]));
   if (ready && (ready.recharge || !actions.some(a => a.kind === 'melee' || a.kind === 'ranged'))) return [ready];
+  // Ranged creatures and casters shoot from a distance (see enemyTactics.js)
+  const shot = preferredRangedAttack(enemy, hero, actions);
+  if (shot) {
+    const volley = (enemy.multiattack || []).filter(id => id === shot.id);
+    return volley.length > 1 ? volley.map(() => shot) : [shot];
+  }
   if (enemy.multiattack?.length) {
     const list = enemy.multiattack.map(id => actions.find(a => a.id === id)).filter(Boolean);
     if (list.length) return list;
@@ -1346,6 +1371,53 @@ function enemyEscape(encounter, heroes, enemy, held, rollDie) {
   const { creature, removed } = removeConditions(enemy, c => c.key === held.key);
   const placed = putCreature(pushLog(encounter, 'info', `${text} → se suelta.`), heroes, enemy.uid, creature);
   return { encounter: logEnded(placed.encounter, enemy.name, removed), heroes: placed.heroes };
+}
+
+// ---------------------------------------------------------------------------
+// Enemy spells (data/monsterSpells.js; when to cast them: enemyTactics.js)
+// ---------------------------------------------------------------------------
+
+/** A creature spends one use of a spell. */
+function spendSpell(encounter, enemy, spell) {
+  const uses = { ...(enemy.spellUses || {}), [spell.id]: Math.max(0, spellUsesLeft(enemy, spell) - 1) };
+  return updateEnemy(encounter, enemy.uid, { spellUses: uses });
+}
+
+/** A creature heals an ally (or itself) with a spell. */
+function enemyHeal(encounter, enemy, spell, targetUid, rollDie) {
+  const ally = encounter.enemies.find(e => e.uid === targetUid && e.status === 'active');
+  if (!ally) return encounter;
+  let next = spendSpell(encounter, enemy, spell);
+  const roll = rollNotation(spell.dice, rollDie);
+  const hp = Math.min(ally.maxHp, ally.hp + Math.max(1, roll.total));
+  next = updateEnemy(next, targetUid, { hp });
+  const on = targetUid === enemy.uid ? 'sobre sí mismo' : `sobre ${ally.name}`;
+  return pushLog(next, 'enemyHeal', `${enemy.name} lanza ${spell.name} ${on}: recupera ${hp - ally.hp} PG (${hp}/${ally.maxHp}).`, { uid: targetUid, heal: hp - ally.hp });
+}
+
+/**
+ * A creature casts an area spell (one damage roll, a save for each hero caught)
+ * or a control spell (one hero saves or gets its conditions) on these heroes.
+ */
+function enemySpell(encounter, enemy, spell, dc, heroes, targetUids, rollDie) {
+  let next = spendSpell(encounter, enemy, spell);
+  let hs = heroes;
+  const targets = targetUids.map(u => heroOf(hs, u)).filter(h => h && !isDown(h));
+  const damage = spell.damage ? rollNotation(spell.damage, rollDie) : null;
+  next = pushLog(next, 'enemySpell', `${enemy.name} lanza ${spell.name} sobre ${targets.map(h => h.name).join(', ')}: salvación de ${abilityName(spell.save)} CD ${dc}${damage ? ` contra ${damage.total} de daño ${spell.type}` : ''}.`, { uid: enemy.uid });
+  for (const hero of targets) {
+    const uid = heroUid(hero);
+    const save = rollSave(heroOf(hs, uid), spell.save, playerSaveBonus(heroOf(hs, uid), spell.save), dc, rollDie);
+    const amount = damage ? afterResistance(hero, save.success ? (spell.half ? Math.floor(damage.total / 2) : 0) : damage.total) : 0;
+    next = pushLog(next, save.success ? 'enemyMiss' : 'enemyHit',
+      `${hero.name}: ${save.text} → ${save.success ? 'la supera' : 'falla'}${damage ? ` (${amount} de daño)` : ''}.`, { playerDamage: amount, target: uid });
+    ({ encounter: next, heroes: hs } = damageHero(next, hs, uid, amount, rollDie));
+    if (!save.success && spell.onFail && heroOf(hs, uid).hp > 0) {
+      ({ encounter: next, heroes: hs } = applySpecs(next, hs, uid, spell.onFail.map(sp => spellSpec(sp, spell, dc)), { sourceUid: enemy.uid, actorUid: enemy.uid, rollDie }));
+    }
+    if (hs.every(isDown)) break;
+  }
+  return { encounter: next, heroes: hs };
 }
 
 /** One enemy's turn: start hooks, its actions (if it can act), end hooks. */
@@ -1376,28 +1448,50 @@ function enemyTurn(encounter, heroes, uid, rollDie) {
   } else if (held) {
     ({ encounter: next, heroes: hs } = enemyEscape(next, hs, enemy, held, rollDie));
   } else {
-    let targetUid = chooseTarget(next, hs, enemy, rollDie);
+    let targetUid;
+    ({ encounter: next, targetUid } = chooseTarget(next, hs, enemy));
     if (!targetUid) {
       next = pushLog(next, 'info', hs.length > 1
         ? `${enemy.name} está encantado y no quiere hacer daño a nadie del grupo.`
         : `${enemy.name} está encantado y no quiere hacerte daño.`);
     } else {
       next = updateEnemy(next, uid, { targetUid });
-      const current = { ...enemy, targetUid, recharge };
-      for (const act of chooseActions(current, heroOf(hs, targetUid), next)) {
-        // Its target fell: the rest of its attacks go to another hero
-        if (isDown(heroOf(hs, targetUid))) {
-          targetUid = chooseTarget(next, hs, { ...current, targetUid: null }, rollDie);
-          if (!targetUid) break;
-          next = updateEnemy(next, uid, { targetUid });
+      const fresh = () => ({ ...next.enemies.find(e => e.uid === uid), targetUid, recharge });
+      // A creature engaged in melee steps back before it shoots or casts
+      const stepBack = why => {
+        const away = engagedWith(enemy, hs);
+        if (!away) return;
+        next = updateEnemy(next, uid, { engagedBy: null });
+        next = pushLog(next, 'tactic', `${enemy.name} se aparta de ${away.name} para ${why} desde lejos.`, { uid });
+      };
+      const plan = planSpells(next, hs, fresh(), targetsFor(hs, fresh()));
+      if (plan.bonus) next = enemyHeal(next, fresh(), plan.bonus.spell, plan.bonus.targetUid, rollDie);
+      if (plan.action) {
+        const { spell, dc, targetUids } = plan.action;
+        if (spell.kind === 'heal') next = enemyHeal(next, fresh(), spell, targetUids[0], rollDie);
+        else {
+          stepBack('lanzar sus conjuros');
+          ({ encounter: next, heroes: hs } = enemySpell(next, fresh(), spell, dc, hs, targetUids, rollDie));
         }
-        const result = act.kind === 'save'
-          ? enemySaveAction(next, current, act, hs, targetUid, rollDie)
-          : enemyAttack(next, current, act, hs, targetUid, rollDie);
-        next = result.encounter;
-        hs = result.heroes;
-        if (act.recharge) recharge[act.id] = false;
-        if (hs.every(isDown)) break;
+      } else {
+        const current = fresh();
+        const acts = chooseActions(current, heroOf(hs, targetUid), next);
+        if (acts[0]?.kind === 'ranged') stepBack('disparar');
+        for (const act of acts) {
+          // Its target fell: the rest of its attacks go to another hero
+          if (isDown(heroOf(hs, targetUid))) {
+            ({ encounter: next, targetUid } = chooseTarget(next, hs, { ...current, targetUid: null }));
+            if (!targetUid) break;
+            next = updateEnemy(next, uid, { targetUid });
+          }
+          const result = act.kind === 'save'
+            ? enemySaveAction(next, current, act, hs, targetUid, rollDie)
+            : enemyAttack(next, current, act, hs, targetUid, rollDie);
+          next = result.encounter;
+          hs = result.heroes;
+          if (act.recharge) recharge[act.id] = false;
+          if (hs.every(isDown)) break;
+        }
       }
     }
   }
