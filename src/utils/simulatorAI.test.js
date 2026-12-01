@@ -27,7 +27,7 @@ function withSpells(hero, ids) {
 
 /** A hero's turn in a fight against these groups, with the enemies' HP set (null = full). */
 function turnAgainst(party, groups, hps = []) {
-  const { encounter } = startSimulation(party, groups, dieFrom(seeded(1)));
+  const { encounter } = startSimulation(party, groups, dieFrom(seeded(1)), { map: false });
   return {
     ...encounter, status: 'active', actionUsed: false, bonusUsed: false,
     order: encounter.order, turn: encounter.order.findIndex(o => o.kind === 'player'),

@@ -24,7 +24,9 @@ export const MAX_INTENT_BYTES = 8000;
 const ABILITIES = ['fue', 'des', 'con', 'int', 'sab', 'car'];
 // 'travel': while the party is apart, a player moves their own group on the map
 const ACT_KINDS = ['text', 'check', 'attack', 'spell', 'item', 'travel'];
-const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn'];
+const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn', 'move', 'dash', 'disengage'];
+/** A square of the battle map (the engine checks it is on the board and reachable). */
+const square = c => (c && typeof c === 'object' && Number.isInteger(c.x) && Number.isInteger(c.y) && c.x >= 0 && c.y >= 0 && c.x < 32 && c.y < 32 ? { x: c.x, y: c.y } : null);
 
 // eslint-disable-next-line no-control-regex -- control characters are what it removes
 const str = (value, max) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
@@ -130,6 +132,12 @@ export function sanitizeIntent(raw) {
       if (a.spellId != null) { if (!id(a.spellId)) return bad; action.spellId = a.spellId; }
       if (a.itemId != null) { if (!id(a.itemId)) return bad; action.itemId = a.itemId; }
       if (a.raging === true) action.raging = true;
+      if (a.type === 'move') {
+        // Moving a token on the battle map: just the square
+        const to = square(a.to);
+        if (!to) return bad;
+        action.to = to;
+      }
       if (a.type === 'equip') {
         const hands = a.hands && typeof a.hands === 'object' ? a.hands : {};
         if ((hands.main != null && !id(hands.main)) || (hands.off != null && !id(hands.off))) return bad;

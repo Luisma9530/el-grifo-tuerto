@@ -33,22 +33,42 @@
 // morale check at half HP, another at a quarter, when its leader falls and when
 // most of the group is down. Undead and constructs never flee nor surrender. A hero
 // who attacks a creature in melee engages it (`engagedBy`).
+//
+// The battle map (battlemap.js; `encounter.map`, made when createEncounter gets a
+// `battlefield`): every creature stands on a square. On a hero's turn
+// `encounter.move` holds the movement left ({ uid, key, left, speed, dashed,
+// disengaged }): moving is free (it doesn't spend the action) and Dash /
+// Disengage are actions. Attacks need reach or range; ranged ones get
+// Disadvantage at long range or with a hostile creature at the shooter's side;
+// flanking gives Advantage in melee; leaving a hostile creature's reach lets it
+// make an opportunity attack (its Reaction, `encounter.reacted` until its next
+// turn). Heroes make their opportunity attacks automatically with their best melee
+// weapon. Enemies move by enemyTactics.js (planEnemyMove). Giving a potion to an
+// ally needs to stand next to them. With a map the hero's turn stays open while
+// they still have movement (they end it themselves). Without a map (older tests,
+// fights saved before it existed and not loaded yet) everything works as before.
 
 import { resolveAttack, attackOptions } from './combat';
 import { castSpell, parseDice, spellRows } from './spellcasting';
 import { drinkPotion, healingDice } from './items';
-import { setHands, describeHands, fleeDC, setLimbStatus, normalizeEquipment, limbWithArticle, limbStatusLabel, LIMB_IDS } from './equipment';
+import { setHands, describeHands, fleeDC, setLimbStatus, normalizeEquipment, limbWithArticle, limbStatusLabel, LIMB_IDS, speedInMetres } from './equipment';
 import { skillModifier } from './characterBuilder';
 import {
   attackModifiers, checkModifiers, rollD20, rollSave, describeMode, createCondition, addCondition, removeConditions,
   tickDurations, conditionsOf, hasCondition, isIncapacitated, speedZeroReason, activeIds, conditionName, describeDuration,
-  abilityName
+  abilityName, speedWithConditions
 } from './conditions';
 import { actionsWithConditions } from '../data/monsterConditions';
-import { spellConditions } from '../data/spellConditions';
+import { spellConditions, TOUCH_SPELLS } from '../data/spellConditions';
 import {
-  pickTarget, describeTarget, engagedWith, preferredRangedAttack, planSpells, spellUsesLeft, canPanic
+  pickTarget, describeTarget, engagedWith, preferredRangedAttack, planSpells, spellUsesLeft, canPanic,
+  movementStyle, planEnemyMove, bestMeleeAction, describeMove
 } from './enemyTactics';
+import {
+  createBattleMap, normalizeBattleMap, removeToken, moveToken, placeNextTo, positionOf, distance, movementOptions,
+  optionRange, monsterActionRange, monsterReach, attackGeometry, squaresOf, cellKey, hashSeed, inBounds, distanceField,
+  TERRAINS, SQUARE_M
+} from './battlemap';
 
 const mod = score => Math.floor(((Number(score) || 10) - 10) / 2);
 /** "14+3" or "7−2" */
@@ -68,6 +88,8 @@ export const MORALE_DC = 10;
 export const DESPERATE_AT = 0.25;
 export { FLEE_DC } from './equipment';
 export const POTION_HEAL = '2d4+2';
+/** Walking speed of a creature without one in its stat block (metres). */
+export const DEFAULT_SPEED_M = 9;
 
 /**
  * Grave wounds (house rule, rare on purpose): when an enemy lands a critical hit
@@ -144,11 +166,13 @@ const playerInitiativeBonus = character => mod(character.stats?.des)
  *            the passive Perception of each creature of the other side
  *   opening: { heroUid, suggest?, needs? } the hero who started the fight with an
  *     attack: that attack is played before the initiative (see openingAction)
+ *   battlefield: { terrain, seed? } the fight is played on a battle map (battlemap.js):
+ *     terrain from terrainFor(); the same seed gives the same board. Without it, no map.
  * @returns the encounter state (a hero's turn, or the enemies act first:
  *          call `runEnemyTurns` right after to let them act until a hero's turn;
  *          with a pending opening strike it is that hero's move)
  */
-export function createEncounter(groups, party, rollDie, { surprise = null, opening = null } = {}) {
+export function createEncounter(groups, party, rollDie, { surprise = null, opening = null, battlefield = null } = {}) {
   const heroes = asList(party);
   const enemies = [];
   groups.forEach(({ monster, count = 1, name, trait, elite }) => {
@@ -162,6 +186,8 @@ export function createEncounter(groups, party, rollDie, { surprise = null, openi
         trait: trait || null,
         elite: Boolean(elite),
         type: monster.type,
+        size: monster.size || 'Mediano',
+        speed: Number.isFinite(monster.speed) ? monster.speed : DEFAULT_SPEED_M,
         cr: monster.cr,
         xp: monster.xp,
         ac: monster.ac,
@@ -231,6 +257,16 @@ export function createEncounter(groups, party, rollDie, { surprise = null, openi
       ...caught.log.map(text => ({ round: 1, kind: 'surprise', text }))
     ]
   };
+  if (battlefield) {
+    encounter.map = createBattleMap({
+      heroUids: heroes.map(heroUid),
+      enemyUids: enemies.map(e => e.uid),
+      terrain: battlefield.terrain,
+      seed: Number.isFinite(battlefield.seed) ? battlefield.seed : hashSeed([...heroes.map(heroUid), ...enemies.map(e => e.uid)].join('|')),
+      surprise: caught.uids.length ? caught.side : null
+    });
+    encounter.log.push({ round: 1, kind: 'info', text: `🗺️ Se lucha en un tablero de ${encounter.map.size}×${encounter.map.size} casillas (${TERRAINS[encounter.map.terrain].name.toLowerCase()}).` });
+  }
   return addOpening(encounter, heroes, opening);
 }
 
@@ -245,9 +281,20 @@ export function addOpening(encounter, party, opening) {
   if (!opening?.heroUid || !isHeroUid(heroes, opening.heroUid) || encounter.opening || encounter.status !== 'active') return encounter;
   const attacker = heroOf(heroes, opening.heroUid);
   const caught = encounter.surprise?.side === 'enemies' && encounter.surprise.uids?.length;
+  // On a map the attacker is already next to the one they strike (or the closest enemy)
+  let map = encounter.map;
+  if (map) {
+    const from = positionOf(map, opening.heroUid);
+    const targets = encounter.enemies.filter(e => e.status === 'active');
+    const target = targets.find(e => e.uid === opening.suggest?.targetUid)
+      || (opening.choices?.targets?.length === 1 ? targets.find(e => e.uid === opening.choices.targets[0]) : null)
+      || [...targets].sort((a, b) => distance(positionOf(map, a.uid), from) - distance(positionOf(map, b.uid), from))[0];
+    if (target) map = placeNextTo(map, opening.heroUid, target.uid);
+  }
   return pushLog(
     {
       ...encounter,
+      ...(map ? { map } : {}),
       opening: { heroUid: opening.heroUid, done: false, suggest: opening.suggest || null, needs: opening.needs || null, choices: opening.choices || null }
     },
     'opening', `⚡ Golpe de apertura: ${attacker.name} ataca antes de la iniciativa${caught ? ', con ventaja contra quien no lo ve venir' : ''}.`
@@ -366,6 +413,8 @@ function openingAction(encounter, party, action, rollDie) {
     }
     const target = next.enemies.find(e => e.uid === action.targetUid && e.status === 'active');
     if (!target) return { ok: false, error: 'Elige a qué enemigo atacas.' };
+    // On a map the opening strike happens where it was narrated: the attacker steps next to the target
+    if (next.map && !heroActionGeometry(next, hs, uid, action, target).ok) next = { ...next, map: placeNextTo(next.map, uid, target.uid) };
     // A surprised target is caught off guard: Advantage on the attack roll (see attackModifiers)
     next = updateEnemy(next, target.uid, { unaware: Boolean(target.surprised) });
     const res = resolveHeroAction(next, hs, uid, action, rollDie);
@@ -475,7 +524,9 @@ const pushLog = (encounter, kind, text, extra = {}) => ({
 
 const updateEnemy = (encounter, uid, patch) => ({
   ...encounter,
-  enemies: encounter.enemies.map(e => (e.uid === uid ? { ...e, ...patch } : e))
+  enemies: encounter.enemies.map(e => (e.uid === uid ? { ...e, ...patch } : e)),
+  // A creature that dies, flees or surrenders leaves the board
+  ...(encounter.map && patch.status && patch.status !== 'active' ? { map: removeToken(encounter.map, uid) } : {})
 });
 
 const heroOf = (heroes, uid) => heroes.find(h => heroUid(h) === uid) || null;
@@ -500,6 +551,221 @@ const allUids = (encounter, heroes, { activeOnly = true } = {}) => [
 const overcomeXp = (encounter, includeRouted = true) => encounter.enemies
   .filter(e => e.status === 'dead' || (includeRouted && (e.status === 'fled' || e.status === 'surrendered')))
   .reduce((sum, e) => sum + (e.xp || 0), 0);
+
+// ---------------------------------------------------------------------------
+// The battle map (see battlemap.js and the top of this file)
+// ---------------------------------------------------------------------------
+
+/** Creatures that can still act: they flank, threaten and make opportunity attacks. */
+export const canActIn = (encounter, heroes) => uid => {
+  if (isHeroUid(heroes, uid)) {
+    const hero = heroOf(heroes, uid);
+    return !isDown(hero) && !isIncapacitated(hero);
+  }
+  const enemy = encounter.enemies.find(e => e.uid === uid);
+  return Boolean(enemy) && enemy.status === 'active' && !isIncapacitated(enemy);
+};
+
+/** Squares a hero can walk in a turn (conditions, injured legs, heavy armor). */
+export const heroSpeedSquares = hero => squaresOf(speedWithConditions(hero, speedInMetres(hero)));
+/** Squares a creature can walk in a turn. */
+export const enemySpeedSquares = enemy => squaresOf(speedWithConditions(enemy, Number.isFinite(enemy?.speed) ? enemy.speed : DEFAULT_SPEED_M));
+
+/** The movement of the hero whose turn it is ({ uid, key, left, speed, dashed, disengaged }), or null. */
+export const turnMovement = encounter => (encounter?.map && encounter.move && encounter.move.key === turnKey(encounter) ? encounter.move : null);
+
+const reactionReady = (encounter, uid) => !(encounter.reacted || []).includes(uid);
+const metres = squares => `${(squares * SQUARE_M).toLocaleString('es-ES')} m`;
+
+/** The hero's best melee option (for opportunity attacks), or null. */
+const meleeOptionOf = hero => attackOptions(hero)
+  .filter(o => optionRange(o).reach > 0)
+  .sort((a, b) => (averageOf(b.damage) + b.damageBonus) - (averageOf(a.damage) + a.damageBonus))[0] || null;
+
+/** Enemies whose reach `moverUid` (a hero) would provoke when leaving it. */
+function enemyThreats(encounter, heroes, moverUid) {
+  return activeEnemies(encounter)
+    .filter(e => !isIncapacitated(e) && reactionReady(encounter, e.uid) && !charmedByHero(e, moverUid) && monsterReach(e) > 0 && positionOf(encounter.map, e.uid))
+    .map(e => ({ uid: e.uid, cell: positionOf(encounter.map, e.uid), reach: monsterReach(e) }));
+}
+
+/** Heroes whose reach `moverUid` (an enemy) would provoke when leaving it. */
+function heroThreats(encounter, heroes, moverUid) {
+  return heroes
+    .filter(h => !isDown(h) && !isIncapacitated(h) && reactionReady(encounter, heroUid(h)) && positionOf(encounter.map, heroUid(h))
+      && !conditionsOf(h).some(c => c.id === 'encantado' && c.sourceUid === moverUid))
+    .map(h => ({ h, option: meleeOptionOf(h) }))
+    .filter(x => x.option)
+    .map(({ h, option }) => ({ uid: heroUid(h), cell: positionOf(encounter.map, heroUid(h)), reach: optionRange(option).reach }));
+}
+
+/** Reach and range of what a hero attacks with (a weapon option or a spell attack), or null if the map doesn't limit it. */
+function heroActionRange(hero, action) {
+  if (action.type === 'attack') {
+    const option = attackOptions(hero).find(o => o.id === action.optionId);
+    return option ? optionRange(option) : null;
+  }
+  if (action.type === 'spell') {
+    const spell = spellRows(hero).find(s => s.id === action.spellId);
+    if (!spell || spell.kind !== 'attack') return null;
+    // Touch spells need to be next to the target; the rest reach across the board (spell ranges come with phase 2)
+    return TOUCH_SPELLS.includes(action.spellId) ? { reach: 1, normal: 0, long: 0 } : { reach: 0, normal: 99, long: 99 };
+  }
+  return null;
+}
+
+/** What the map says about a hero's attack on `target` (always ok without a map or a range). */
+export function heroActionGeometry(encounter, heroes, uid, action, target) {
+  if (!encounter?.map || !target) return { ok: true, advantage: [], disadvantage: [] };
+  const hs = asList(heroes);
+  const range = heroActionRange(heroOf(hs, uid), action);
+  return range ? attackGeometry(encounter.map, uid, target.uid, range, canActIn(encounter, hs)) : { ok: true, advantage: [], disadvantage: [] };
+}
+
+/** An opportunity attack of `attackerUid` (its Reaction) on `moverUid`, who leaves its reach. */
+function opportunityAttack(encounter, heroes, attackerUid, moverUid, rollDie) {
+  const next = { ...encounter, reacted: [...new Set([...(encounter.reacted || []), attackerUid])] };
+  const canAct = canActIn(next, heroes);
+  if (isHeroUid(heroes, attackerUid)) {
+    const hero = heroOf(heroes, attackerUid);
+    const enemy = next.enemies.find(e => e.uid === moverUid);
+    const option = meleeOptionOf(hero);
+    if (!option || !enemy) return { encounter: next, heroes };
+    const geo = attackGeometry(next.map, attackerUid, moverUid, optionRange(option), canAct);
+    const res = resolveAttack(hero, option.id, rollDie, { targetAC: enemy.ac, target: enemy, targetUid: moverUid, position: { ...geo, ranged: false }, single: true });
+    if (!res.ok) return { encounter: next, heroes };
+    const { attack } = res;
+    const r = attack.rolls[0];
+    const how = describeMode({ mode: attack.mode, advantage: attack.advantage ? attack.advantage.split(', ') : [], disadvantage: attack.disadvantage ? attack.disadvantage.split(', ') : [] });
+    const logged = pushLog(next, r.crit ? 'crit' : r.hit ? 'hit' : 'miss',
+      `⚔️ Ataque de oportunidad: ${enemy.name} se aleja y ${hero.name} le lanza un golpe con ${option.name.toLowerCase()}: ${withBonus(r.raw, r.total - r.raw)} = ${r.total} vs CA ${enemy.ac}${how} → ${r.hit ? `${attack.totalDamage} de daño` : 'falla'}.`,
+      { uid: moverUid, opportunity: true });
+    return damageEnemy(logged, heroes, moverUid, attack.totalDamage, rollDie, attackerUid);
+  }
+  const enemy = next.enemies.find(e => e.uid === attackerUid);
+  const action = bestMeleeAction(enemy);
+  if (!enemy || !action) return { encounter: next, heroes };
+  const geo = attackGeometry(next.map, attackerUid, moverUid, monsterActionRange(enemy, action), canAct);
+  const logged = pushLog(next, 'tactic', `⚔️ ${enemy.name} aprovecha que ${heroOf(heroes, moverUid).name} se aleja: ataque de oportunidad.`, { uid: attackerUid, target: moverUid, opportunity: true });
+  return enemyAttack(logged, enemy, action, heroes, moverUid, rollDie, geo.ok ? geo : null);
+}
+
+/** The mover can go on after an opportunity attack (still standing and able to move). */
+const stillMoving = (encounter, heroes, uid) => {
+  const c = creatureOf(encounter, heroes, uid);
+  if (!c) return false;
+  if (isHeroUid(heroes, uid)) return !isDown(c) && !isIncapacitated(c) && !speedZeroReason(c);
+  return c.status === 'active' && !isIncapacitated(c) && !speedZeroReason(c);
+};
+
+/**
+ * Walk a path square by square: leaving a threat's reach triggers its
+ * opportunity attack (before the step). Stops where the mover falls or is held.
+ * @returns {{ encounter, heroes, walked: number }}  squares actually walked
+ */
+function walkPath(encounter, heroes, uid, path, threats, rollDie) {
+  let next = encounter;
+  let hs = heroes;
+  const pending = [...threats];
+  let at = 0;
+  for (let i = 0; i + 1 < path.length; i++) {
+    const now = pending.filter(t => distance(path[i], t.cell) <= t.reach && distance(path[i + 1], t.cell) > t.reach);
+    for (const t of now) {
+      pending.splice(pending.indexOf(t), 1);
+      if (!canActIn(next, hs)(t.uid)) continue;
+      next = { ...next, map: moveToken(next.map, uid, path[i]) };
+      ({ encounter: next, heroes: hs } = opportunityAttack(next, hs, t.uid, uid, rollDie));
+      if (!stillMoving(next, hs, uid) || next.status !== 'active') return { encounter: next, heroes: hs, walked: i };
+    }
+    at = i + 1;
+  }
+  return { encounter: { ...next, map: moveToken(next.map, uid, path[at]) }, heroes: hs, walked: at };
+}
+
+/** The hero whose turn it is moves to `to` (see playerAction). */
+function heroMove(encounter, heroes, uid, to, rollDie) {
+  const move = turnMovement(encounter);
+  const hero = heroOf(heroes, uid);
+  if (!encounter.map) return { ok: false, error: 'Este combate no tiene tablero.' };
+  if (!move || move.uid !== uid) return { ok: false, error: 'No es tu turno.' };
+  const stuck = speedZeroReason(hero);
+  if (stuck) return { ok: false, error: `No puedes moverte: estás ${stuck.toLowerCase()}.` };
+  if (!to || !inBounds(encounter.map, to)) return { ok: false, error: 'Esa casilla no está en el tablero.' };
+  const canAct = canActIn(encounter, heroes);
+  const threats = move.disengaged ? [] : enemyThreats(encounter, heroes, uid);
+  const options = movementOptions(encounter.map, uid, { steps: move.left, threats, canPass: u => !canAct(u) });
+  const option = options.get(cellKey(to));
+  if (!option || option.steps === 0) {
+    return { ok: false, error: move.left ? `No llegas a esa casilla: te quedan ${metres(move.left)} de movimiento.` : 'Ya no te queda movimiento este turno.' };
+  }
+  let next = encounter;
+  let hs = heroes;
+  let walked;
+  ({ encounter: next, heroes: hs, walked } = walkPath(next, hs, uid, option.path, threats, rollDie));
+  if (next.move) next = { ...next, move: { ...next.move, left: Math.max(0, next.move.left - walked) } };
+  if (walked) next = pushLog(next, 'move', `${hero.name} se mueve ${metres(walked)}${walked < option.steps ? ' y no puede seguir' : ''}.`, { uid });
+  return { ok: true, encounter: next, heroes: hs };
+}
+
+/**
+ * What the hero whose turn it is can do on the map now (for the combat view):
+ * the cells they can move to (and whom each would provoke) and, for each enemy,
+ * whether an attack option reaches it (skipped with `reach: false`). null without a map.
+ * @returns {null | { left, cells: { x, y, steps, provokes: string[] }[], inReach: { [enemyUid]: { optionIds: string[], disadvantage: boolean, advantage: boolean } } }}
+ */
+export function mapChoices(encounter, party, { reach = true } = {}) {
+  const heroes = asList(party);
+  const uid = currentHeroUid(encounter);
+  if (!encounter?.map || !uid || openingPending(encounter)) return null;
+  const hero = heroOf(heroes, uid);
+  if (!hero) return null;
+  const move = turnMovement(encounter);
+  const canAct = canActIn(encounter, heroes);
+  const left = move?.uid === uid && !speedZeroReason(hero) ? move.left : 0;
+  const threats = move?.disengaged ? [] : enemyThreats(encounter, heroes, uid);
+  const cells = [...movementOptions(encounter.map, uid, { steps: left, threats, canPass: u => !canAct(u) }).values()]
+    .filter(o => o.steps > 0)
+    .map(o => ({ x: o.cell.x, y: o.cell.y, steps: o.steps, provokes: o.provokes }));
+  const inReach = {};
+  const options = reach ? attackOptions(hero) : [];
+  if (reach) activeEnemies(encounter).forEach(e => {
+    const fits = options.map(o => ({ o, geo: attackGeometry(encounter.map, uid, e.uid, optionRange(o), canAct) })).filter(x => x.geo.ok);
+    if (fits.length) {
+      inReach[e.uid] = {
+        optionIds: fits.map(x => x.o.id),
+        disadvantage: fits.every(x => x.geo.disadvantage.length),
+        advantage: fits.some(x => x.geo.advantage.length)
+      };
+    }
+  });
+  return { left, cells, inReach, disengaged: Boolean(move?.disengaged), dashed: Boolean(move?.dashed) };
+}
+
+/**
+ * Bring a saved fight's board up to date, or give an active fight without one a
+ * new board (a fight saved before the map existed): heroes at the bottom,
+ * enemies at the top, open ground. Finished fights are left alone.
+ */
+export function withBattleMap(encounter, { terrain = 'open', seed = null, heroes = [] } = {}) {
+  if (!encounter || typeof encounter !== 'object' || !Array.isArray(encounter.enemies) || !Array.isArray(encounter.order)) return encounter;
+  const heroUids = Array.isArray(encounter.heroIds) ? encounter.heroIds : [PLAYER];
+  const enemyUids = encounter.enemies.filter(e => e.status === 'active').map(e => e.uid);
+  const fixed = normalizeBattleMap(encounter.map, { heroUids, enemyUids });
+  if (fixed) return { ...encounter, map: fixed };
+  if (encounter.status !== 'active') return encounter;
+  const map = createBattleMap({ heroUids, enemyUids, terrain, seed: Number.isFinite(seed) ? seed : hashSeed([...heroUids, ...enemyUids].join('|')) });
+  // Saved in the middle of a hero's turn: that hero gets their whole movement
+  const uid = openingPending(encounter) ? null : currentHeroUid(encounter);
+  const hero = uid ? heroOf(asList(heroes), uid) : null;
+  const speed = hero ? heroSpeedSquares(hero) : squaresOf(DEFAULT_SPEED_M);
+  const move = uid ? { uid, key: turnKey(encounter), left: speed, speed, dashed: false, disengaged: false } : null;
+  return {
+    ...encounter,
+    map,
+    move,
+    log: [...(encounter.log || []), { round: encounter.round, kind: 'info', text: '🗺️ Este combate empezó antes de que existiera el tablero: se coloca a todos en un campo abierto, el grupo abajo y los enemigos arriba.' }]
+  };
+}
 
 function checkEnd(encounter, heroes) {
   if (encounter.status !== 'active') return encounter;
@@ -755,7 +1021,8 @@ function standUp(encounter, heroes, uid) {
 
 /** Start of a creature's turn. */
 function beginTurn(encounter, heroes, uid, rollDie) {
-  let next = encounter;
+  // Its Reaction comes back
+  let next = (encounter.reacted || []).includes(uid) ? { ...encounter, reacted: encounter.reacted.filter(u => u !== uid) } : encounter;
   let hs = heroes;
   ({ encounter: next, heroes: hs } = tickAll(next, hs, 'start', uid, rollDie));
   ({ encounter: next, heroes: hs } = standUp(next, hs, uid));
@@ -777,7 +1044,14 @@ const turnKey = encounter => `${encounter.round}:${encounter.turn}`;
 function beginPlayerTurn(encounter, heroes, uid, rollDie) {
   if (encounter.turnStarted === turnKey(encounter)) return { encounter, heroes };
   const started = { ...encounter, turnStarted: turnKey(encounter), dodging: (encounter.dodging || []).filter(id => id !== uid) };
-  return beginTurn(started, heroes, uid, rollDie);
+  const wasProne = hasCondition(heroOf(heroes, uid), 'derribado');
+  const begun = beginTurn(started, heroes, uid, rollDie);
+  if (!begun.encounter.map) return begun;
+  // The movement of the turn: standing up from prone costs half of it
+  const hero = heroOf(begun.heroes, uid);
+  const speed = heroSpeedSquares(hero);
+  const left = hasCondition(hero, 'derribado') ? 0 : wasProne ? Math.floor(speed / 2) : speed;
+  return { ...begun, encounter: { ...begun.encounter, move: { uid, key: turnKey(begun.encounter), left, speed, dashed: false, disengaged: false } } };
 }
 
 /** Why the creature loses its turn (null if it can act). */
@@ -949,7 +1223,9 @@ export const escapableCondition = character => {
  *   { type: 'equip', hands: { main, off } }            action (change what is in hand)
  *   { type: 'dodge' } | { type: 'flee' }               action (a successful flight gets the whole party out)
  *   { type: 'escape' }                                 action (break free of a grapple or restraint)
- *   { type: 'potion', itemId, targetUid? }             Bonus Action (targetUid: an ally)
+ *   { type: 'potion', itemId, targetUid? }             Bonus Action (targetUid: an ally, next to the hero on a map)
+ *   { type: 'move', to: { x, y } }                     battle map: walk there (free, uses the movement left)
+ *   { type: 'dash' } | { type: 'disengage' }           battle map: action (twice the movement / no opportunity attacks)
  *   { type: 'endTurn' }                                end the turn now
  * @returns {{ ok: false, error } | { ok: true, encounter, heroes, character, animations }}
  *   character: the acting hero (or the only one)
@@ -973,22 +1249,26 @@ export function playerAction(encounter, party, action, rollDie) {
     return endHeroTurn({ ...next, actionUsed: true }, hs, uid, rollDie, [], party);
   }
   const isBonus = action.type === 'potion';
+  const isMove = action.type === 'move';
   if (action.type === 'endTurn') return endHeroTurn(next, hs, uid, rollDie, [], party);
   if (isBonus && next.bonusUsed) return { ok: false, error: 'Ya has usado tu acción adicional este turno.' };
-  if (!isBonus && next.actionUsed) return { ok: false, error: 'Ya has hecho tu acción este turno: usa una poción o termina el turno.' };
-  const res = resolveHeroAction(next, hs, uid, action, rollDie);
+  if (!isBonus && !isMove && next.actionUsed) return { ok: false, error: `Ya has hecho tu acción este turno: ${next.map ? 'muévete, ' : ''}usa una poción o termina el turno.` };
+  const res = isMove ? heroMove(next, hs, uid, action.to, rollDie) : resolveHeroAction(next, hs, uid, action, rollDie);
   if (!res.ok) return res;
   ({ encounter: next, heroes: hs } = res);
-  const { animations } = res;
+  const animations = res.animations || [];
   if (res.finished) return done(next, hs, animations);
 
-  if (!isBonus) next = { ...next, actionUsed: true };
+  if (!isBonus && !isMove) next = { ...next, actionUsed: true };
   next = checkEnd(next, hs);
   if (next.status !== 'active') return done(next, hs, animations);
+  // Struck down by an opportunity attack while moving: the turn is over
+  if (lostTurnReason(me())) return endHeroTurn({ ...next, actionUsed: true }, hs, uid, rollDie, animations, party);
 
-  // The turn stays open while there is still something to do: the action, or a potion to use
+  // The turn stays open while there is still something to do: the action, a potion to use, movement left
   const canDrink = !next.bonusUsed && (me().inventory || []).some(item => healingDice(item));
-  if (!next.actionUsed || canDrink) return done(next, hs, animations);
+  const canMove = Boolean(turnMovement(next)?.left) && !speedZeroReason(me());
+  if (!next.actionUsed || canDrink || canMove) return done(next, hs, animations);
   return endHeroTurn(next, hs, uid, rollDie, animations, party);
 }
 
@@ -1008,10 +1288,15 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
   const charmedBy = target && conditionsOf(me()).some(c => c.id === 'encantado' && c.sourceUid === target.uid);
   const putMe = hero => { hs = hs.map(h => (heroUid(h) === uid ? hero : h)); };
 
+  // On a battle map: reach and range, flanking, long range, a hostile at the shooter's side
+  const geo = target && ['attack', 'spell'].includes(action.type) ? heroActionGeometry(next, hs, uid, action, target) : { ok: true };
+  const position = next.map && geo.distance != null ? geo : null;
+
   if (action.type === 'attack') {
     if (!target) return { ok: false, error: 'Elige un enemigo en pie.' };
     if (charmedBy) return { ok: false, error: `No puedes atacar a ${target.name}: estás encantado por esa criatura.` };
-    const result = resolveAttack(me(), action.optionId, rollDie, { targetAC: target.ac, raging: action.raging, target, targetUid: target.uid });
+    if (!geo.ok) return { ok: false, error: geo.error };
+    const result = resolveAttack(me(), action.optionId, rollDie, { targetAC: target.ac, raging: action.raging, target, targetUid: target.uid, position });
     if (!result.ok) return result;
     const { attack } = result;
     const how = describeMode({ mode: attack.mode, advantage: attack.advantage ? attack.advantage.split(', ') : [], disadvantage: attack.disadvantage ? attack.disadvantage.split(', ') : [] });
@@ -1038,7 +1323,8 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     ({ encounter: next, heroes: hs } = damageEnemy(next, hs, target.uid, attack.totalDamage, rollDie, uid));
   } else if (action.type === 'spell') {
     const effects = spellConditions(action.spellId);
-    const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid });
+    if (!geo.ok) return { ok: false, error: geo.error };
+    const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid, position });
     if (!result.ok) return result;
     const { cast } = result;
     const { spell } = cast;
@@ -1117,7 +1403,10 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     if (token && applied.length) next = setConcentration(next, uid, { spellId: spell.id, name: spell.name, token });
   } else if (action.type === 'potion') {
     if (ally && heroUid(ally) !== uid) {
-      // Given to an ally (2024: a potion can be administered as a Bonus Action)
+      // Given to an ally (2024: a potion can be administered as a Bonus Action), who must be within reach
+      if (next.map && distance(positionOf(next.map, uid), positionOf(next.map, heroUid(ally))) > 1) {
+        return { ok: false, error: `Para darle la poción a ${ally.name} tienes que estar a su lado: acércate primero.` };
+      }
       const drink = drinkPotion({ ...ally, inventory: me().inventory }, action.itemId, rollDie);
       if (!drink.ok) return drink;
       const { roll, item } = drink;
@@ -1143,6 +1432,16 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     if (!result.changed) return { ok: false, error: 'Ya llevas eso en las manos.' };
     putMe(result.character);
     next = pushLog(next, 'info', `${me().name} cambia de equipo y ahora lleva ${describeHands(me())}. Gasta su acción en ello.`);
+  } else if (action.type === 'dash' || action.type === 'disengage') {
+    const move = turnMovement(next);
+    if (!move || move.uid !== uid) return { ok: false, error: 'Correr y retirarse solo se usan en el tablero.' };
+    if (action.type === 'dash') {
+      const extra = heroSpeedSquares(me());
+      if (!extra) return { ok: false, error: 'No puedes moverte: correr no te sirve de nada.' };
+      next = pushLog({ ...next, move: { ...move, left: move.left + extra, dashed: true } }, 'info', `${me().name} corre: gana ${metres(extra)} más de movimiento este turno.`);
+    } else {
+      next = pushLog({ ...next, move: { ...move, disengaged: true } }, 'info', `${me().name} se retira con cuidado: este turno, alejarse de un enemigo no provoca ataques de oportunidad.`);
+    }
   } else if (action.type === 'dodge') {
     next = pushLog({ ...next, dodging: [...new Set([...(next.dodging || []), uid])] }, 'info', `${me().name} se pone a la defensiva: los ataques que reciba tendrán desventaja hasta su próximo turno.`);
   } else if (action.type === 'escape') {
@@ -1220,6 +1519,30 @@ const charmedByHero = (enemy, uid) => conditionsOf(enemy).some(c => c.id === 'en
 /** The conscious heroes an enemy can attack (not the ones who charmed it). */
 const targetsFor = (heroes, enemy) => consciousHeroes(heroes).map(heroUid).filter(uid => !charmedByHero(enemy, uid));
 
+/** How far the creature reaches in melee or with its abilities (the goal of its approach). */
+const approachReach = enemy => monsterReach(enemy) || ((enemy.actions || []).some(a => a.kind === 'save') ? monsterActionRange(enemy, { kind: 'save' }).normal : 1);
+
+/**
+ * Where the heroes are for this creature (battle map only, else null):
+ * { speed, style, distance: { [uid]: squares }, steps: { [uid]: squares to walk to attack it } }
+ */
+function targetGeo(encounter, heroes, enemy) {
+  const map = encounter.map;
+  const from = map && positionOf(map, enemy.uid);
+  if (!from) return null;
+  const style = movementStyle(enemy);
+  const reach = approachReach(enemy);
+  const geo = { speed: enemySpeedSquares(enemy), style, distance: {}, steps: {} };
+  consciousHeroes(heroes).forEach(h => {
+    const at = positionOf(map, heroUid(h));
+    if (!at) return;
+    geo.distance[heroUid(h)] = distance(from, at);
+    const field = distanceField(map, c => distance(c, at) <= reach);
+    geo.steps[heroUid(h)] = field.at(from);
+  });
+  return geo;
+}
+
 /**
  * The hero an enemy attacks now (see enemyTactics.js), or null when it can't
  * attack anyone (every conscious hero charmed it). A die is rolled only when
@@ -1227,18 +1550,19 @@ const targetsFor = (heroes, enemy) => consciousHeroes(heroes).map(heroUid).filte
  * @returns {{ encounter, targetUid }}
  */
 function chooseTarget(encounter, heroes, enemy, rollDie) {
-  const pick = pickTarget(encounter, heroes, enemy, targetsFor(heroes, enemy), rollDie);
+  const pick = pickTarget(encounter, heroes, enemy, targetsFor(heroes, enemy), rollDie, targetGeo(encounter, heroes, enemy));
   if (!pick) return { encounter, targetUid: null };
   const text = pick.switched && heroes.length > 1 ? describeTarget(enemy.name, heroOf(heroes, pick.uid).name, pick.reason) : null;
   return { encounter: text ? pushLog(encounter, 'tactic', text, { uid: enemy.uid, target: pick.uid }) : encounter, targetUid: pick.uid };
 }
 
-function enemyAttack(encounter, enemy, attackAction, heroes, uid, rollDie) {
+/** `position`: what the battle map adds (attackGeometry in battlemap.js), or null. */
+function enemyAttack(encounter, enemy, attackAction, heroes, uid, rollDie, position = null) {
   let next = encounter;
   let hs = heroes;
   const hero = heroOf(hs, uid);
-  const ranged = attackAction.kind === 'ranged';
-  const mods = attackModifiers(enemy, hero, { ranged, targetUid: uid, dodging: isDodging(encounter, uid) });
+  const ranged = position ? position.ranged : attackAction.kind === 'ranged';
+  const mods = attackModifiers(enemy, hero, { ranged, targetUid: uid, dodging: isDodging(encounter, uid), adjacent: position ? position.adjacent : null, position });
   if (mods.blocked) {
     return { encounter: pushLog(next, 'info', `${enemy.name} no puede atacar a ${hero.name}: ${mods.blocked}.`), heroes: hs };
   }
@@ -1328,18 +1652,27 @@ function enemySaveAction(encounter, enemy, saveAction, heroes, uid, rollDie) {
  * Multiattack, or its best attack. Actions the hero is immune to (resisted a gaze)
  * and condition-only abilities that would add nothing are skipped.
  */
-function chooseActions(enemy, hero, encounter) {
+function chooseActions(enemy, hero, encounter, { hostileAtSide = false, shootOnly = false } = {}) {
   const immune = (encounter.immunities || []);
   const uid = heroUid(hero);
   const useful = a => !immune.includes(`${enemy.uid}:${a.id}:${uid}`)
     && !(a.kind === 'save' && !a.damage && actionConditionIds(a).length && actionConditionIds(a).every(id => hasCondition(hero, id)));
   const actions = enemy.actions.filter(useful);
+  // On the map, too far for its melee attacks: it shoots
+  if (shootOnly) {
+    const ranged = actions.filter(a => a.kind === 'ranged');
+    if (ranged.length) {
+      const best = ranged.reduce((b, a) => (averageOf(a.damage) > averageOf(b.damage) ? a : b));
+      const volley = (enemy.multiattack || []).filter(id => id === best.id);
+      return volley.length > 1 ? volley.map(() => best) : [best];
+    }
+  }
   const preferred = actions.find(a => a.prefer && actionConditionIds(a).some(id => !hasCondition(hero, id)));
   if (preferred) return [preferred];
   const ready = actions.find(a => a.kind === 'save' && (!a.recharge || enemy.recharge[a.id]));
   if (ready && (ready.recharge || !actions.some(a => a.kind === 'melee' || a.kind === 'ranged'))) return [ready];
   // Ranged creatures and casters shoot from a distance (see enemyTactics.js)
-  const shot = preferredRangedAttack(enemy, hero, actions);
+  const shot = preferredRangedAttack(enemy, hero, actions, { hostileAtSide });
   if (shot) {
     const volley = (enemy.multiattack || []).filter(id => id === shot.id);
     return volley.length > 1 ? volley.map(() => shot) : [shot];
@@ -1420,6 +1753,107 @@ function enemySpell(encounter, enemy, spell, dc, heroes, targetUids, rollDie) {
   return { encounter: next, heroes: hs };
 }
 
+/**
+ * A creature moves along a planned path (opportunity attacks of the heroes on the way).
+ * @returns {{ encounter, heroes, walked }}
+ */
+function enemyMove(encounter, heroes, uid, plan, rollDie) {
+  if (!plan?.path || plan.path.length < 2) return { encounter, heroes, walked: 0 };
+  const threats = heroThreats(encounter, heroes, uid);
+  const res = walkPath(encounter, heroes, uid, plan.path, threats, rollDie);
+  const enemy = res.encounter.enemies.find(e => e.uid === uid);
+  const text = res.walked && enemy?.status === 'active' ? describeMove(enemy.name, plan, res.walked < plan.path.length - 1, heroOf(heroes, plan.targetUid)?.name) : null;
+  return { ...res, encounter: text ? pushLog(res.encounter, 'move', text, { uid }) : res.encounter };
+}
+
+/**
+ * A creature's turn on the battle map: its spells or attacks against `targetUid`
+ * after moving where its style wants (enemyTactics.planEnemyMove): melee creatures
+ * close in (flanking if they can, running when the target is too far), ranged ones
+ * and spellcasters without a good melee attack keep their distance and shoot.
+ */
+function enemyActsOnMap(encounter, heroes, uid, targetUid, recharge, rollDie) {
+  let next = encounter;
+  let hs = heroes;
+  const fresh = () => ({ ...next.enemies.find(e => e.uid === uid), targetUid, recharge });
+  const alive = () => fresh().status === 'active' && !hs.every(isDown);
+  const canAct = () => canActIn(next, hs);
+  const enemy = fresh();
+  const speed = enemySpeedSquares(enemy);
+  const style = movementStyle(enemy);
+  const planFor = (want, extra = {}) => planEnemyMove(next.map, {
+    uid, targetUid, want, speed, style,
+    reach: approachReach(enemy),
+    threats: heroThreats(next, hs, uid),
+    canAct: canAct(),
+    ...extra
+  });
+
+  // Spells first (healing as a Bonus Action, or the action of the turn)
+  const plan = planSpells(next, hs, enemy, targetsFor(hs, enemy));
+  if (plan.bonus) next = enemyHeal(next, fresh(), plan.bonus.spell, plan.bonus.targetUid, rollDie);
+  if (plan.action) {
+    const { spell, dc, targetUids } = plan.action;
+    if (spell.kind === 'heal') return { encounter: enemyHeal(next, fresh(), spell, targetUids[0], rollDie), heroes: hs };
+    // Area and control spells reach across the board: a skirmisher keeps its distance first
+    if (style === 'ranged') {
+      ({ encounter: next, heroes: hs } = enemyMove(next, hs, uid, planFor('keepAway', { shot: { normal: 99, long: 99 } }), rollDie));
+      if (!alive()) return { encounter: next, heroes: hs };
+    }
+    return enemySpell(next, fresh(), spell, dc, hs, targetUids, rollDie);
+  }
+
+  // Attacks: move first
+  const shot = bestRangedAction(enemy);
+  const move = style === 'ranged' && shot
+    ? planFor('keepAway', { shot: monsterActionRange(enemy, shot) })
+    : planFor('approach', { shot: shot ? monsterActionRange(enemy, shot) : null });
+  ({ encounter: next, heroes: hs } = enemyMove(next, hs, uid, move, rollDie));
+  if (!alive()) return { encounter: next, heroes: hs };
+  if (move.dash) return { encounter: next, heroes: hs };
+
+  // Then its actions, each against a hero it reaches from where it stands
+  const current = fresh();
+  const reaches = (act, heroUidToHit) => attackGeometry(next.map, uid, heroUidToHit, monsterActionRange(current, act), canAct());
+  let target = targetUid;
+  const acts = chooseActions(current, heroOf(hs, target), next, {
+    hostileAtSide: adjacentHeroes(next, hs, uid).length > 0,
+    shootOnly: Boolean(move.shoot)
+  });
+  for (const act of acts) {
+    // Its target fell or is out of reach: the rest of its attacks go to a hero it reaches
+    if (isDown(heroOf(hs, target)) || !reaches(act, target).ok) {
+      const inReach = targetsFor(hs, current).filter(h => reaches(act, h).ok);
+      if (!inReach.length) {
+        next = pushLog(next, 'info', `${current.name} no llega a nadie con ${act.name.toLowerCase()}.`, { uid });
+        break;
+      }
+      const pick = pickTarget(next, hs, { ...current, targetUid: null }, inReach, rollDie, targetGeo(next, hs, current));
+      target = pick.uid;
+      next = updateEnemy(next, uid, { targetUid: target });
+    }
+    const geo = reaches(act, target);
+    const result = act.kind === 'save'
+      ? enemySaveAction(next, current, act, hs, target, rollDie)
+      : enemyAttack(next, current, act, hs, target, rollDie, geo);
+    next = result.encounter;
+    hs = result.heroes;
+    if (act.recharge) recharge[act.id] = false;
+    if (hs.every(isDown)) break;
+  }
+  return { encounter: next, heroes: hs };
+}
+
+/** Conscious heroes that can act standing next to a creature. */
+const adjacentHeroes = (encounter, heroes, uid) => {
+  const at = positionOf(encounter.map, uid);
+  return consciousHeroes(heroes).filter(h => !isIncapacitated(h) && distance(positionOf(encounter.map, heroUid(h)), at) <= 1);
+};
+
+/** The creature's best ranged attack (or null). */
+const bestRangedAction = enemy => (enemy.actions || []).filter(a => a.kind === 'ranged')
+  .reduce((b, a) => (!b || averageOf(a.damage) > averageOf(b.damage) ? a : b), null);
+
 /** One enemy's turn: start hooks, its actions (if it can act), end hooks. */
 function enemyTurn(encounter, heroes, uid, rollDie) {
   let next = encounter;
@@ -1454,6 +1888,9 @@ function enemyTurn(encounter, heroes, uid, rollDie) {
       next = pushLog(next, 'info', hs.length > 1
         ? `${enemy.name} está encantado y no quiere hacer daño a nadie del grupo.`
         : `${enemy.name} está encantado y no quiere hacerte daño.`);
+    } else if (next.map) {
+      next = updateEnemy(next, uid, { targetUid });
+      ({ encounter: next, heroes: hs } = enemyActsOnMap(next, hs, uid, targetUid, recharge, rollDie));
     } else {
       next = updateEnemy(next, uid, { targetUid });
       const fresh = () => ({ ...next.enemies.find(e => e.uid === uid), targetUid, recharge });

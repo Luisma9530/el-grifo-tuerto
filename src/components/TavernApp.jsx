@@ -24,6 +24,7 @@ import { animateRoll, is3DDiceEnabled } from '../dice3d/controller';
 import {
   createEncounter, runEnemyTurns, playerAction, describeEncounterResult, injuriesIn, currentHeroUid, addOpening, openingPending, describeSurprise
 } from '../utils/encounter';
+import { terrainFor } from '../utils/battlemap';
 import { normalizeEquipment, limbFact } from '../utils/equipment';
 import {
   checkModifiers, describeConditionChange, conditionFact, isIncapacitated, activeIds, conditionName, describeConditionsForPrompt
@@ -854,7 +855,11 @@ export default function TavernApp({
     // How the fight starts (the whole party), kept so it can be fought again in the simulator
     const snapshot = makeSnapshot({ party: heroes, groups, world, place: currentNode(world)?.name || '', byDuncan, surprise: surprise?.side || null });
     // `returnTo`: who was acting before the fight (the acting member follows the turns meanwhile)
-    let next = { ...createEncounter(groups, heroes, combatDie, { surprise }), byDuncan, narrated: 0, snapshotId: snapshot.id, returnTo: who0 };
+    // The battle map: obstacles of the place (its name, description, settlement) or of the creatures' habitat
+    const node = currentNode(world);
+    const terrain = terrainFor({ place: node?.name, desc: node?.desc, settlement: node?.settlement, tags: groups.flatMap(g => g.monster?.tags || []) });
+    const battlefield = { terrain, seed: Math.floor(Math.random() * 4294967296) };
+    let next = { ...createEncounter(groups, heroes, combatDie, { surprise, battlefield }), byDuncan, narrated: 0, snapshotId: snapshot.id, returnTo: who0 };
     // The attack the player wrote is played before the initiative (asked in the combat view when unclear)
     const attacker = start?.heroAttacks ? heroes.find(h => h.id === actorId) : null;
     const opening = attacker ? detectOpeningStrike(actionText, attacker, next.enemies, { targetId: start.targetId }) : null;

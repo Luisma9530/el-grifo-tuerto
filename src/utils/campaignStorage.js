@@ -3,7 +3,7 @@
 
 import { markCampaignsExported } from './backupReminder';
 import { normalizeParty, memberSheet } from './party';
-import { normalizeEncounter, renameHeroUid, PLAYER } from './encounter';
+import { normalizeEncounter, renameHeroUid, PLAYER, withBattleMap } from './encounter';
 import { normalizeShops } from './shops';
 import { normalizeConditions } from './conditions';
 import { normalizeSnapshots } from './combatSnapshots';
@@ -55,6 +55,10 @@ export function generateCampaignId() {
  * converted to the party format, so nothing is lost. `character` is still
  * saved: the first member, with the purse, for the lists of saved campaigns.
  *
+ * The battle map (battlemap.js): a fight in progress saved without a board gets
+ * one on open ground (the party at the bottom, the enemies at the top; the hero
+ * whose turn it was keeps their whole movement); a saved board is checked.
+ *
  * The fog of war of the map (see mapFog.js): a world without `knownNodeIds`
  * knows the places where the party is and those named in the chronicle, the
  * diary or the summary (the places they have been). Without `knownBy`, each
@@ -70,20 +74,22 @@ export function migrateCampaign(campaign) {
   const renamed = oldHeroId && campaign.encounter && !Array.isArray(campaign.encounter.heroIds)
     ? { ...party, members: party.members.map(m => (m.id === lead.id ? renameHeroUid(m, PLAYER, lead.id) : m)) }
     : party;
+  // A fight saved before the battle map existed gets one (open ground); a saved board is checked
+  const mapped = fight => withBattleMap(fight, { heroes: renamed.members });
   const encounter = campaign.encounter && Array.isArray(campaign.encounter.enemies)
-    ? normalizeEncounter(
+    ? mapped(normalizeEncounter(
       { ...campaign.encounter, enemies: campaign.encounter.enemies.map(e => ({ ...e, conditions: normalizeConditions(e?.conditions) })) },
       renamed.members.map(m => m.id)
-    )
+    ))
     : campaign.encounter;
   // Fights of the groups of a party apart (one per group), checked the same way
   const encounters = campaign.encounters && typeof campaign.encounters === 'object'
     ? Object.fromEntries(Object.entries(campaign.encounters)
       .filter(([lane, fight]) => lane && fight && Array.isArray(fight.enemies))
-      .map(([lane, fight]) => [lane, normalizeEncounter(
+      .map(([lane, fight]) => [lane, mapped(normalizeEncounter(
         { ...fight, enemies: fight.enemies.map(e => ({ ...e, conditions: normalizeConditions(e?.conditions) })) },
         renamed.members.map(m => m.id)
-      )]))
+      ))]))
     : undefined;
   const messages = Array.isArray(campaign.messages) ? campaign.messages.filter(m => m && typeof m === 'object') : [];
   const common = [...(Array.isArray(campaign.events) ? campaign.events : []), campaign.summary].filter(t => typeof t === 'string');
