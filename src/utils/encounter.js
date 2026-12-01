@@ -1222,12 +1222,12 @@ const targetsFor = (heroes, enemy) => consciousHeroes(heroes).map(heroUid).filte
 
 /**
  * The hero an enemy attacks now (see enemyTactics.js), or null when it can't
- * attack anyone (every conscious hero charmed it). A new target chosen for a
- * reason is logged.
+ * attack anyone (every conscious hero charmed it). A die is rolled only when
+ * several heroes tie as the best target. A new target chosen for a reason is logged.
  * @returns {{ encounter, targetUid }}
  */
-function chooseTarget(encounter, heroes, enemy) {
-  const pick = pickTarget(encounter, heroes, enemy, targetsFor(heroes, enemy));
+function chooseTarget(encounter, heroes, enemy, rollDie) {
+  const pick = pickTarget(encounter, heroes, enemy, targetsFor(heroes, enemy), rollDie);
   if (!pick) return { encounter, targetUid: null };
   const text = pick.switched && heroes.length > 1 ? describeTarget(enemy.name, heroOf(heroes, pick.uid).name, pick.reason) : null;
   return { encounter: text ? pushLog(encounter, 'tactic', text, { uid: enemy.uid, target: pick.uid }) : encounter, targetUid: pick.uid };
@@ -1449,7 +1449,7 @@ function enemyTurn(encounter, heroes, uid, rollDie) {
     ({ encounter: next, heroes: hs } = enemyEscape(next, hs, enemy, held, rollDie));
   } else {
     let targetUid;
-    ({ encounter: next, targetUid } = chooseTarget(next, hs, enemy));
+    ({ encounter: next, targetUid } = chooseTarget(next, hs, enemy, rollDie));
     if (!targetUid) {
       next = pushLog(next, 'info', hs.length > 1
         ? `${enemy.name} está encantado y no quiere hacer daño a nadie del grupo.`
@@ -1480,7 +1480,7 @@ function enemyTurn(encounter, heroes, uid, rollDie) {
         for (const act of acts) {
           // Its target fell: the rest of its attacks go to another hero
           if (isDown(heroOf(hs, targetUid))) {
-            ({ encounter: next, targetUid } = chooseTarget(next, hs, { ...current, targetUid: null }));
+            ({ encounter: next, targetUid } = chooseTarget(next, hs, { ...current, targetUid: null }, rollDie));
             if (!targetUid) break;
             next = updateEnemy(next, uid, { targetUid });
           }

@@ -12,7 +12,8 @@
 //       spell, a spellcaster, low hit points, low AC, a hero it can drop this
 //       turn — and melee creatures gang up on the hero their allies already fight.
 //   A creature keeps its target unless another hero is clearly better
-//   (STICKY_MARGIN), so it doesn't zigzag every turn. Ties go to party order.
+//   (STICKY_MARGIN), so it doesn't zigzag every turn. When several heroes tie
+//   for the best score, a die picks one of them (the only die of this file).
 //
 // Movement: the game has no map or positions, so "moving" is an intent:
 //   - Role (enemyRole): 'caster' (has spells in data/monsterSpells.js), 'ranged'
@@ -158,19 +159,27 @@ export function scoreTargets(encounter, heroes, enemy, candidates) {
   });
 }
 
+/** Scores closer than this count as a tie. */
+const TIE = 1e-6;
+
 /**
  * The hero this creature goes for among `candidates` (uids it can attack), and
- * why. Keeps its current target unless another is clearly better.
+ * why. Keeps its current target unless another is clearly better; among heroes
+ * tied for the best score, `rollDie` picks one (without it, the first in party order).
+ * @param {(sides: number) => number} [rollDie]
  * @returns {{ uid, reason, switched: boolean } | null}
  */
-export function pickTarget(encounter, heroes, enemy, candidates) {
+export function pickTarget(encounter, heroes, enemy, candidates, rollDie = null) {
   if (!candidates.length) return null;
   const scored = scoreTargets(encounter, heroes, enemy, candidates);
-  const best = scored.reduce((b, s) => (s.score > b.score ? s : b), scored[0]);
+  const top = Math.max(...scored.map(s => s.score));
   const current = scored.find(s => s.uid === enemy.targetUid);
-  if (current && (best.uid === current.uid || best.score - current.score < STICKY_MARGIN)) {
-    return { uid: current.uid, reason: null, switched: false };
-  }
+  // It keeps its target unless another is clearly better (no die for that)
+  if (current && top - current.score < STICKY_MARGIN) return { uid: current.uid, reason: null, switched: false };
+  const tied = scored.filter(s => top - s.score < TIE);
+  const best = tied.length > 1 && rollDie
+    ? tied[Math.min(tied.length, Math.max(1, rollDie(tied.length))) - 1]
+    : tied[0];
   return { uid: best.uid, reason: best.reason, switched: Boolean(enemy.targetUid) || candidates.length > 1 };
 }
 

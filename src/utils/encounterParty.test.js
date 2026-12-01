@@ -93,8 +93,9 @@ describe('a party in combat', () => {
   it('the fight is lost only when the whole party is down', () => {
     const party = [{ ...fighter('Brega', 'a'), hp: 1 }, { ...fighter('Tora', 'b'), hp: 1 }];
     const enc = createEncounter([{ monster: ogre }], party, dice(20, 2, 1));
-    // The ogre fells one hero per round (equally hurt: the first of the party)
-    const res = runEnemyTurns(enc, party, dice(15, 5, 5));
+    // The ogre fells one hero per round (equally hurt: a d2 picks Brega)
+    const res = runEnemyTurns(enc, party, dice(1, 15, 5, 5));
+    expect(res.heroes.find(h => h.id === 'a').hp).toBe(0);
     expect(res.encounter.status).toBe('active');
     const tora = playerAction(res.encounter, res.heroes, { type: 'endTurn' }, dice(20, 5, 5));
     expect(tora.encounter.status).toBe('defeat');

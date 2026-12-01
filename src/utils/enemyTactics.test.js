@@ -91,6 +91,24 @@ describe('choosing a target', () => {
     expect(pickTarget(enc([ogre]), [hero('a'), hero('b', { hp: 5 })], ogre, ['a', 'b'])).toMatchObject({ uid: 'b', switched: true });
   });
 
+  it('a die picks among heroes tied as the best target', () => {
+    const ogre = enemyOf('ogre');
+    const twins = [hero('a', { hp: 10 }), hero('b', { hp: 10 }), hero('c')];
+    const rolls = [];
+    const die = value => sides => { rolls.push(sides); return value; };
+    expect(pickTarget(enc([ogre]), twins, ogre, ['a', 'b', 'c'], die(2)).uid).toBe('b');
+    expect(pickTarget(enc([ogre]), twins, ogre, ['a', 'b', 'c'], die(1)).uid).toBe('a');
+    // Only the tied heroes are in the roll (a d2, not a d3)
+    expect(rolls).toEqual([2, 2]);
+    // No tie, no die; without a die, the first of the party
+    expect(pickTarget(enc([ogre]), [hero('a', { hp: 10 }), hero('c')], ogre, ['a', 'c'], die(2)).uid).toBe('a');
+    expect(rolls).toHaveLength(2);
+    expect(pickTarget(enc([ogre]), twins, ogre, ['a', 'b', 'c']).uid).toBe('a');
+    // Keeping its current target needs no die either
+    expect(pickTarget(enc([ogre]), twins, { ...ogre, targetUid: 'b' }, ['a', 'b', 'c'], die(1)).uid).toBe('b');
+    expect(rolls).toHaveLength(2);
+  });
+
   it('nothing to choose: null', () => {
     expect(pickTarget(enc([]), heroes, enemyOf('ogre'), [])).toBeNull();
     expect(describeTarget('Ogro', 'Tora', 'wounded')).toContain('Tora');
