@@ -46,8 +46,8 @@ describe('conditions and limbs of a scene with a check', () => {
       conditionChanges: [{ id: 'envenenado', action: 'add' }, { id: 'cegado', action: 'remove' }],
       limbChanges: [{ limb: 'leftLeg', status: 'disabled' }]
     };
-    expect(outcomeChanges(request, true, top)).toEqual({ conditionChanges: [{ id: 'cegado', action: 'remove' }], limbChanges: [] });
-    expect(outcomeChanges(request, false, top)).toEqual({ conditionChanges: [{ id: 'envenenado', action: 'add' }], limbChanges: [{ limb: 'leftLeg', status: 'disabled' }] });
+    expect(outcomeChanges(request, true, top)).toMatchObject({ conditionChanges: [{ id: 'cegado', action: 'remove' }], limbChanges: [] });
+    expect(outcomeChanges(request, false, top)).toMatchObject({ conditionChanges: [{ id: 'envenenado', action: 'add' }], limbChanges: [{ limb: 'leftLeg', status: 'disabled' }] });
   });
 
   it('when the outcomes name their own changes, those of the top are ignored', () => {
@@ -225,5 +225,164 @@ describe('lending a key of the newer format', () => {
     expect(isPlausibleGeminiKey(`AIza${'B'.repeat(35)}`)).toBe(true);
     expect(isPlausibleGeminiKey('hola <script>')).toBe(false);
     expect(isPlausibleGeminiKey('corta')).toBe(false);
+  });
+});
+
+describe('fights at level 1-2', () => {
+  it('Duncan is offered no bosses and nothing harder than "moderate"', async () => {
+    const { encounterCandidates, getMonster, isBoss } = await import('./bestiary');
+    for (const levels of [1, [1, 1], [2, 1, 2]]) {
+      const bestiary = encounterCandidates(levels, { tags: ['bosque', 'taberna', 'ruinas', 'pantano'] });
+      expect(bestiary.lowLevel).toBe(true);
+      expect(bestiary.budget.high).toBe(bestiary.budget.moderate);
+      expect(bestiary.creatures.every(c => !isBoss(getMonster(c.id)) && c.xp <= bestiary.budget.moderate)).toBe(true);
+    }
+    expect(encounterCandidates(3).lowLevel).toBeUndefined();
+  });
+
+  it('the prompt tells him so', async () => {
+    const { encounterCandidates } = await import('./bestiary');
+    const { buildDMPrompt } = await import('./dmPrompt');
+    const low = buildDMPrompt({ playerAction: 'x', character: hero, world, history: [], d20: 5, bestiary: encounterCandidates(1) });
+    expect(low).toContain('sin jefes ni capitanes');
+    const high = buildDMPrompt({ playerAction: 'x', character: hero, world, history: [], d20: 5, bestiary: encounterCandidates(5) });
+    expect(high).not.toContain('sin jefes ni capitanes');
+  });
+
+  it('what he asks is trimmed: a boss becomes one of its own, no elites, no leader, at most "moderate"', async () => {
+    const { resolveCombatRequest, encounterXp, partyBudget, isBoss } = await import('./bestiary');
+    // Seen playing: a goblin boss (200 PX) and a bandit for two level 1 heroes
+    const groups = resolveCombatRequest({ enemigos: [{ id: 'goblinBoss', cantidad: 1, elite: true }, { id: 'bandit', cantidad: 1 }] }, [1, 1]);
+    expect(groups.some(g => isBoss(g.monster) || g.elite)).toBe(false);
+    expect(new Set(groups.map(g => g.monster.cr)).size).toBe(1);
+    expect(encounterXp(groups)).toBeLessThanOrEqual(partyBudget([1, 1])[1]);
+    // From level 3 the old rules apply
+    const later = resolveCombatRequest({ enemigos: [{ id: 'goblinBoss', cantidad: 1, elite: true }] }, [3, 3]);
+    expect(later[0]).toMatchObject({ elite: true });
+    expect(later[0].monster.id).toBe('goblinBoss');
+  });
+
+  it('the local engine picks from the same trimmed list', async () => {
+    const { encounterCandidates, getMonster, isBoss, partyBudget } = await import('./bestiary');
+    const { startLocalFight } = await import('./combatNarration');
+    for (let i = 0; i < 30; i++) {
+      const { combat } = startLocalFight(encounterCandidates([1, 2]), { character: hero, rng: Math.random });
+      const [{ id, cantidad }] = combat.enemigos;
+      expect(isBoss(getMonster(id))).toBe(false);
+      expect(getMonster(id).xp * cantidad).toBeLessThanOrEqual(partyBudget([1, 2])[1]);
+    }
+  });
+});
+
+describe('Duncan carries the fallen to his tavern', () => {
+  const map = { mapNodes: [{ id: 'mill', name: 'Molino', status: 'current' }, { id: 'tavern', name: 'Taberna del Jabalí', settlement: 'tavern', status: 'discovered' }, { id: 'pier', name: 'Embarcadero' }] };
+
+  it('finds the tavern on the map (the first node when none is marked)', async () => {
+    const { tavernNodeOf } = await import('./splitParty');
+    expect(tavernNodeOf(map).id).toBe('tavern');
+    expect(tavernNodeOf({ mapNodes: [{ id: 'a' }, { id: 'b' }] }).id).toBe('a');
+    expect(tavernNodeOf({})).toBeNull();
+  });
+
+  it('apart, a group is placed there unless another group already is (they meet by travelling)', async () => {
+    const { createParty } = await import('./party');
+    const { startApart, placeGroupAt, groupOf } = await import('./splitParty');
+    const { quickHero } = await import('./simulator');
+    const party = createParty(['fighter', 'wizard', 'rogue'].map((c, i) => ({ ...quickHero({ classId: c, level: 1 }), name: `H${i}` })));
+    const [a, b] = party.members.map(m => m.id);
+    const apart = startApart(party, { [a]: 'mill', [b]: 'pier', [party.members[2].id]: 'pier' });
+    const moved = placeGroupAt(apart, groupOf(apart, a).id, 'tavern');
+    expect(groupOf(moved, a).nodeId).toBe('tavern');
+    expect(groupOf(moved, b).nodeId).toBe('pier');
+    expect(placeGroupAt(moved, groupOf(moved, b).id, 'tavern')).toBeNull();
+    expect(placeGroupAt(party, 'nope', 'tavern')).toBeNull();
+  });
+});
+
+describe('quests, shops, companions and departures inside an outcome', () => {
+  const quest = { accion: 'abrir', titulo: 'El trabajo del alcalde', objetivo: 'Limpiar la cripta', recompensa: { oro: 10 } };
+  const reply = {
+    narracion: 'Le pides el trabajo al alcalde.', usaTirada: true, danio: 0, curacion: 0, oro: 0, experiencia: 0, opciones: ['Antes de tirar'],
+    prueba: { habilidad: 'Persuasión', contra: { perfil: 'noble' }, exito: { narracion: 'Te lo da.', misiones: [quest], opciones: ['Ir a la cripta'] }, fallo: { narracion: 'Te echa.' } }
+  };
+
+  it('the schema offers them in each outcome when they are allowed', async () => {
+    const { dmResponseSchema } = await import('./dmPrompt');
+    const schema = dmResponseSchema(false, false, true, { allowRecruit: true, allowDeparture: true });
+    const outcome = schema.properties.prueba.properties.exito.properties;
+    expect(Object.keys(outcome)).toEqual(expect.arrayContaining(['misiones', 'tienda', 'reclutar', 'abandona']));
+    expect(Object.keys(dmResponseSchema().properties.prueba.properties.exito.properties)).not.toContain('tienda');
+  });
+
+  it('Gemini: the quest opens only when the persuasion works', async () => {
+    forceD20(20);
+    vi.stubGlobal('fetch', geminiReply(reply));
+    const won = await generateDMResponse({ playerAction: 'Pido el trabajo', character: hero, world, apiKeys: ['clave-de-prueba-123'] });
+    expect(won.questChanges).toEqual([expect.objectContaining({ action: 'open', title: 'El trabajo del alcalde' })]);
+    vi.restoreAllMocks();
+    forceD20(1);
+    vi.stubGlobal('fetch', geminiReply(reply));
+    const lost = await generateDMResponse({ playerAction: 'Pido el trabajo', character: hero, world, apiKeys: ['clave-de-prueba-123'] });
+    expect(lost.questChanges).toEqual([]);
+  });
+
+  it('a shop or a departure in one outcome happens only with it; at the top they stand whatever the roll', () => {
+    const request = { success: { shop: 'smith', departure: null }, failure: { shop: null, departure: { name: 'Lyra' } } };
+    expect(outcomeChanges(request, true, {})).toMatchObject({ shop: 'smith', departure: null });
+    expect(outcomeChanges(request, false, {})).toMatchObject({ shop: null, departure: { name: 'Lyra' } });
+    const none = { success: {}, failure: {} };
+    expect(outcomeChanges(none, false, { shop: 'general', departure: { name: 'Lyra' } })).toMatchObject({ shop: 'general', departure: { name: 'Lyra' } });
+  });
+});
+
+describe('stale options', () => {
+  it('Gemini: after a check, the options are those of its outcome, never the ones written before the roll', async () => {
+    const payload = {
+      narracion: 'Pisas la losa.', usaTirada: true, danio: 0, curacion: 0, oro: 0, experiencia: 0, opciones: ['Lanzarte a un lado para esquivar'],
+      prueba: { habilidad: 'Destreza', cd: 13, exito: { narracion: 'La esquivas.' }, fallo: { narracion: 'Te da.', danio: 3, opciones: ['Vendarte'] } }
+    };
+    forceD20(20);
+    vi.stubGlobal('fetch', geminiReply(payload));
+    const won = await generateDMResponse({ playerAction: 'Piso la losa', character: hero, world, apiKeys: ['clave-de-prueba-123'] });
+    expect(won.suggestedActions).toEqual([]);
+    vi.restoreAllMocks();
+    forceD20(1);
+    vi.stubGlobal('fetch', geminiReply(payload));
+    const lost = await generateDMResponse({ playerAction: 'Piso la losa', character: hero, world, apiKeys: ['clave-de-prueba-123'] });
+    expect(lost.suggestedActions).toEqual(['Vendarte']);
+  });
+
+  it('once the player answers an offer, the options that answered it go', async () => {
+    const { withoutOfferChoices } = await import('./recruit');
+    expect(withoutOfferChoices([
+      'Aceptar la compañía de Lyra y salir hacia el túmulo', 'Rechazar su ayuda', 'Pedirle a Lyra más detalles del bosque', 'Invitar a otra ronda'
+    ])).toEqual(['Pedirle a Lyra más detalles del bosque', 'Invitar a otra ronda']);
+    expect(withoutOfferChoices(null)).toEqual([]);
+  });
+});
+
+describe('the narrator, the items and the shops in the prompt', () => {
+  it('asks for second person, keeps Duncan out of the scene and lists what each companion carries', async () => {
+    const { buildDMPrompt } = await import('./dmPrompt');
+    const { createParty, describeCompanions } = await import('./party');
+    const party = createParty([
+      { ...hero, id: 'b', inventory: [{ name: 'Maza' }] },
+      { ...hero, id: 'l', name: 'Lyra', inventory: [{ name: 'Daga' }, { name: 'Cuerda' }] }
+    ]);
+    const companions = describeCompanions(party, 'b');
+    expect(companions).toContain('lleva: Daga, Cuerda');
+    const prompt = buildDMPrompt({ playerAction: 'x', character: { ...hero, inventory: [{ name: 'Maza' }] }, world, history: [], d20: 5, companions, partySize: 2 });
+    expect(prompt).toContain('Narra en segunda persona');
+    expect(prompt).toContain('no escribas "me río"');
+    expect(prompt).toContain('Inventario de Brunhilda: Maza');
+    expect(prompt).toContain('no lo pongas en manos de otro');
+  });
+
+  it('names only the shops of the place, or none', async () => {
+    const { buildDMPrompt } = await import('./dmPrompt');
+    const none = buildDMPrompt({ playerAction: 'x', character: hero, world, history: [], d20: 5 });
+    expect(none).toContain('Aquí no hay herrerías, mercados ni tiendas: no los inventes');
+    const some = buildDMPrompt({ playerAction: 'x', character: hero, world, history: [], d20: 5, shopsHere: 'En Molino hay: Boticario ("alquimista").' });
+    expect(some).toContain('Los únicos comercios de este lugar son estos: En Molino hay: Boticario. No describas otros.');
   });
 });

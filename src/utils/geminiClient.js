@@ -9,12 +9,17 @@
 export const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
 
 const REQUEST_TIMEOUT_MS = 20000; // a single overloaded request can otherwise hang for minutes
+// The main model, when saturated, often hangs instead of answering 503: give it a
+// short wait and let Flash-Lite answer (seen playing: Flash always cut at 20 s)
+const MAIN_MODEL_TIMEOUT_MS = 8000;
 const TOTAL_BUDGET_MS = 40000; // never keep the player waiting longer than this
 const RETRY_DELAY_MS = 1200;
 const TIMEOUT_MESSAGE = 'Tiempo de espera agotado';
 const PREFER_FALLBACK_MS = 5 * 60 * 1000;
 
-// When the main model is overloaded, start with the model that last worked for a while
+// When the main model is overloaded, start with the model that last worked for a while.
+// The window is not renewed by each answer of the fallback: after PREFER_FALLBACK_MS the
+// main model is tried again (costing at most MAIN_MODEL_TIMEOUT_MS if it is still saturated).
 let preferred = { model: null, until: 0 };
 
 const endpoint = model => `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -86,14 +91,16 @@ export async function requestGemini(key, { prompt, generationConfig }) {
 
     for (const model of modelOrder()) {
       if (remaining() <= 1000) return { ok: false, ...failure };
-      const { status, data } = await postOnce(model, key, body, Math.min(REQUEST_TIMEOUT_MS, remaining()));
+      const timeout = model === GEMINI_MODELS[0] ? MAIN_MODEL_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+      const { status, data } = await postOnce(model, key, body, Math.min(timeout, remaining()));
 
       if (status === 200) {
         const text = data.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('') || '';
         if (text.trim()) {
+          const stillPreferred = preferred.model === model && Date.now() < preferred.until;
           preferred = model === GEMINI_MODELS[0]
             ? { model: null, until: 0 }
-            : { model, until: Date.now() + PREFER_FALLBACK_MS };
+            : stillPreferred ? preferred : { model, until: Date.now() + PREFER_FALLBACK_MS };
           return { ok: true, text, model };
         }
         failure = { status, reason: 'overloaded', error: 'Respuesta vacía' };

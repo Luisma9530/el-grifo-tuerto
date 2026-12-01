@@ -240,13 +240,17 @@ export const readyToLevel = party => members(party).filter(canLevelUp);
  * Short summary of the other members for Duncan's prompt (the acting one gets the full sheet).
  * "Brena (Humana Guerrera nivel 2, 14/18 PG, CA 16, envenenada)"
  */
+const COMPANION_ITEMS = 10;
 export function describeCompanions(party, actingId, describeConditions = () => '') {
   return members(party)
     .filter(m => m.id !== actingId)
     .map(m => {
       const conditions = describeConditions(m);
       const down = (Number(m.hp) || 0) <= 0 ? ', inconsciente' : '';
-      return `${m.name} (${[m.race, m.className || String(m.class || '').replace(/\s*\(Nivel \d+\)/i, '')].filter(Boolean).join(' ')} nivel ${characterLevel(m)}, ${m.hp}/${m.maxHp} PG, CA ${m.ac}${down}${conditions ? `; ${conditions}` : ''})`;
+      // What each one carries, so the story never puts an item in the wrong hands
+      const items = (m.inventory || []).map(i => i?.name).filter(Boolean);
+      const carries = items.length ? `; lleva: ${items.slice(0, COMPANION_ITEMS).join(', ')}${items.length > COMPANION_ITEMS ? '…' : ''}` : '';
+      return `${m.name} (${[m.race, m.className || String(m.class || '').replace(/\s*\(Nivel \d+\)/i, '')].filter(Boolean).join(' ')} nivel ${characterLevel(m)}, ${m.hp}/${m.maxHp} PG, CA ${m.ac}${down}${conditions ? `; ${conditions}` : ''}${carries})`;
     })
     .join('; ');
 }

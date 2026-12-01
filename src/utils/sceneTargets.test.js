@@ -86,15 +86,27 @@ describe('applying the scene to the party', () => {
     expect(res.party.members.slice(1).map(m => m.hp)).toEqual(p.members.slice(1).map(m => m.hp));
   });
 
-  it('a trap hits everyone with the full damage; Duncan\'s fee for the fallen is paid once', () => {
+  it('a trap hits everyone with the full damage; the one who falls is tended by those still standing', () => {
     let p = party(40);
     p = { ...p, members: p.members.map((m, i) => (i === 2 ? { ...m, hp: 2 } : m)) };
     const res = applySceneEffects(p, ids(p)[0], { damage: 5, damageTargets: ['todos'] });
-    expect(res.party.members.map(m => m.hp)).toEqual([p.members[0].hp - 5, p.members[1].hp - 5, Math.ceil(p.members[2].maxHp / 2)]);
-    expect(res.knockedOut.map(k => k.name)).toEqual(['Lía']);
+    expect(res.party.members.map(m => m.hp)).toEqual([p.members[0].hp - 5, p.members[1].hp - 5, 1]);
+    expect(res.knockedOut).toEqual([expect.objectContaining({ name: 'Lía', hp: 1, tended: true })]);
+    expect(res.goldLost).toBe(0);
+    expect(res.rescued).toBe(false);
+    expect(res.party.gold).toBe(40);
+    expect(res.hit).toEqual(['Brega', 'Tomás', 'Lía']);
+  });
+
+  it('when everybody falls, Duncan patches them up by his fireplace and his fee is paid once', () => {
+    let p = party(40);
+    p = { ...p, members: p.members.map(m => ({ ...m, hp: 2 })) };
+    const res = applySceneEffects(p, ids(p)[0], { damage: 5, damageTargets: ['todos'] });
+    expect(res.party.members.map(m => m.hp)).toEqual(p.members.map(m => Math.ceil(m.maxHp / 2)));
+    expect(res.knockedOut.every(k => !k.tended)).toBe(true);
+    expect(res.rescued).toBe(true);
     expect(res.goldLost).toBe(20);
     expect(res.party.gold).toBe(20);
-    expect(res.hit).toEqual(['Brega', 'Tomás', 'Lía']);
   });
 
   it('healing can go to other members', () => {

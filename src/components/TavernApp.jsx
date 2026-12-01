@@ -53,10 +53,10 @@ import {
 import {
   restParty, finishFight, storyXp, payPartyReward, longRestCost, applySceneEffects, applySceneConditions, applySceneLimbs
 } from '../utils/partyActions';
-import { makeRecruitOffer, departingMember } from '../utils/recruit';
+import { makeRecruitOffer, departingMember, withoutOfferChoices } from '../utils/recruit';
 import {
   isSplit, groupOf, groupById, groupsOf, sceneIdOf, chronicleKey, chronicleKeyOf, scopeParty, unscopeParty, inScope, sceneWorld, withCurrentNode,
-  sceneMessages, tagNewMessages, moveGroup, meetingNames, setHook, setSuggestions, countSceneTurn, laneQueue, joinNames, groupNames,
+  sceneMessages, tagNewMessages, moveGroup, meetingNames, tavernNodeOf, placeGroupAt, setHook, setSuggestions, countSceneTurn, laneQueue, joinNames, groupNames,
   readablePrologues, visibleScenes, placeNewMember, isOriginsCampaign
 } from '../utils/splitParty';
 import { sceneNoteFor, hookLabel, zonesFor, suggestZone, zoneIntro } from '../utils/origins';
@@ -630,9 +630,16 @@ export default function TavernApp({
       ready.forEach(name => pushSystemMessage(levelReadyLine(name)));
 
       // Dropping to 0 HP: Duncan patches the hero up... at a price (paid once from the purse)
+      // (with someone still standing the companions tend the fallen; else Duncan carries them to his tavern)
+      const rescuePlace = scene.rescued ? wakeInTavern(actorId) : '';
       scene.knockedOut.forEach(k => {
-        recordEvent(`${k.name} cayó inconsciente y Duncan lo curó`);
-        pushSystemMessage(`💀 ${k.name} cae inconsciente. Maese Duncan se encarga de remendarle junto a la chimenea: despierta con ${k.hp} PG.`);
+        if (k.tended) {
+          recordEvent(`${k.name} cayó inconsciente y sus compañeros lo reanimaron`);
+          pushSystemMessage(`🩹 ${k.name} cae inconsciente, pero sus compañeros le atienden: vuelve en sí con 1 PG.`);
+          return;
+        }
+        recordEvent(`${k.name} cayó inconsciente y Duncan lo curó${rescuePlace ? ` en ${rescuePlace}` : ''}`);
+        pushSystemMessage(`💀 ${k.name} cae inconsciente. Maese Duncan se encarga de remendarle junto a la chimenea${rescuePlace ? ` de ${rescuePlace}` : ''}: despierta con ${k.hp} PG.`);
       });
       if (scene.goldLost > 0) pushSystemMessage(`🪙 Los cuidados de Duncan cuestan ${formatCoins(scene.goldLost)} de la bolsa.`);
 
@@ -711,6 +718,10 @@ export default function TavernApp({
     // The companion joins the group of whoever met them, wherever it is
     const withId = membersOf(partyRef.current).some(m => m.id === offer.withId) ? offer.withId : partyRef.current.activeId;
     const pushSystemMessage = sayTo(withId);
+    // The options that answered the offer ("Aceptar la compañía de Lyra") are answered now
+    const sceneNow = sceneIdOf(partyRef.current, withId);
+    if (sceneNow) setParty(p => setSuggestions(p, sceneNow, withoutOfferChoices(groupById(p, sceneNow)?.suggestions)));
+    else setSuggestedActions(list => withoutOfferChoices(list));
     {
       if (!accept) {
         recordEvent(`El grupo rechaza la compañía de ${offer.character.name}`);
@@ -764,6 +775,27 @@ export default function TavernApp({
       setActiveShopKey(null);
     }
     setParty(prev => setActiveMember(prev, id));
+  };
+
+  // Duncan's rescue: the fallen wake up by his fireplace, so their group is now in the
+  // tavern. Apart, a group is not carried where another one is (they meet by travelling).
+  // Returns the tavern's name, or '' when nobody was moved.
+  const wakeInTavern = memberId => {
+    const node = tavernNodeOf(worldState);
+    if (!node) return '';
+    const p = partyRef.current;
+    if (isSplit(p)) {
+      const g = groupOf(p, memberId);
+      if (!g) return '';
+      if (g.nodeId !== node.id) {
+        if (!placeGroupAt(p, g.id, node.id)) return '';
+        setParty(q => placeGroupAt(q, g.id, node.id) || q);
+      }
+    } else {
+      setWorld(w => withCurrentNode(w, node.id));
+    }
+    if (laneOf(memberId) === laneOf()) setActiveShopKey(null);
+    return node.name;
   };
 
   // ---------------------------------------------------------------- combat encounters
@@ -970,7 +1002,8 @@ export default function TavernApp({
     if (result.rescue) {
       const who = group ? 'todo el grupo' : heroes[0]?.name || character.name;
       recordEvent(`${group ? 'El grupo cayó' : `${heroes[0]?.name || character.name} cayó`} en combate y Duncan ${group ? 'los' : 'lo'} curó`);
-      rescueLine = `💀 Cae ${who}. Maese Duncan ${group ? 'los arrastra' : 'lo arrastra'} junto a la chimenea y ${group ? 'los remienda' : 'lo remienda'}: ${group ? 'despiertan' : 'despierta'} con la mitad de sus PG${result.rescue.goldLost > 0 ? ` y ${formatCoins(result.rescue.goldLost)} menos en la bolsa por los cuidados` : ''}.`;
+      const rescuePlace = wakeInTavern(fighterId);
+      rescueLine = `💀 Cae ${who}. Maese Duncan ${group ? 'los arrastra' : 'lo arrastra'} junto a la chimenea${rescuePlace ? ` de ${rescuePlace}` : ''} y ${group ? 'los remienda' : 'lo remienda'}: ${group ? 'despiertan' : 'despierta'} con la mitad de sus PG${result.rescue.goldLost > 0 ? ` y ${formatCoins(result.rescue.goldLost)} menos en la bolsa por los cuidados` : ''}.`;
       pushSystemMessage(rescueLine);
     }
     // The acting member followed the turns of the fight: back to whoever was acting before it

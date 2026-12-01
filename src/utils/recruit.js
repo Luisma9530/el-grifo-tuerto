@@ -117,3 +117,11 @@ export function departingMember(party, departure) {
   if (!departure || members(party).length <= 1) return null;
   return findMemberByName(party, departure.name);
 }
+
+/** Suggestions that decide on a companion's offer ("Aceptar la compañía de Lyra"). */
+const DECIDES_OFFER = /\b(acept\w*|rechaz\w*|reclut\w*|contrat\w*|incorpor\w*|unirse|se una|se une|únete)\b/i;
+
+/** The suggestions without those that decide on an offer, once the player has answered it. */
+export function withoutOfferChoices(suggestions) {
+  return (Array.isArray(suggestions) ? suggestions : []).filter(s => typeof s === 'string' && !DECIDES_OFFER.test(s));
+}

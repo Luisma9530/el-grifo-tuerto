@@ -184,13 +184,13 @@ async function dmResponse({
             currentKeyRotationIndex = (activeIdx + 1) % pool.length;
             // A fight starts: the game rolls it, so no dice tag in the narration
             const startsFight = Boolean(bestiary && parsed.combat);
-            // A shop opens: the game sets prices and gold, so the narration moves no money
-            const shop = allowShop && !startsFight ? parsed.shop : null;
             // A check: Duncan set the DC (or who resists), the game rolls it and keeps his outcome
             const rolled = !needsNoRoll && !playerRoll && !startsFight && !combatResult
               ? rollSceneCheck(parsed.check, { character, intent, getMonster, playerAction, contextText, sceneText, die, topChanges: parsed })
               : null;
             if (rolled) Object.assign(parsed, rolled.effects);
+            // A shop opens: the game sets prices and gold, so the narration moves no money
+            const shop = allowShop && !startsFight ? parsed.shop : null;
             return {
               text: startsFight ? stripRollTags(parsed.text) : rolled ? narrateDuncanCheck(stripRollTags(parsed.text), rolled.check, rolled.outcome) : parsed.text,
               suggestedActions: parsed.suggestedActions,
@@ -217,7 +217,7 @@ async function dmResponse({
               questChanges: parsed.questChanges || [],
               // A companion offers to join, or a member leaves (the game validates and asks the player);
               // nobody offers to join after a failed check (persuading them did not work)
-              recruit: allowRecruit && !startsFight && !combatResult && !(rolled && !rolled.check.success) ? parsed.recruit : null,
+              recruit: allowRecruit && !startsFight && !combatResult ? parsed.recruit : null,
               departure: allowDeparture && !combatResult ? parsed.departure : null,
               meetingHook: parsed.meetingHook || null,
               // The check the game rolled for Duncan (none when a fight starts: the game rolls it)
@@ -572,7 +572,8 @@ function rollSceneCheck(request, { character, intent, getMonster, playerAction, 
     outcome,
     effects: {
       damageTaken: outcome.damageTaken, healing: outcome.healing, goldEarned: outcome.goldEarned, xpEarned: outcome.xpEarned,
-      ...(outcome.suggestedActions ? { suggestedActions: outcome.suggestedActions } : {}),
+      // Without options of its own, those written before the roll are stale ("dodge the trap" once dodged)
+      suggestedActions: outcome.suggestedActions || [],
       ...outcomeChanges(request, check.success, topChanges)
     }
   };
@@ -584,10 +585,20 @@ function rollSceneCheck(request, { character, intent, getMonster, playerAction, 
  * the price of failing (a poison he resists or a trap he dodges leaves no mark)
  * and a cure the prize of succeeding (an antidote that works, a limb set right).
  */
-export function outcomeChanges(request, success, { conditionChanges = [], limbChanges = [] } = {}) {
+export function outcomeChanges(request, success, { conditionChanges = [], limbChanges = [], questChanges = [], shop = null, recruit = null, departure = null } = {}) {
   const outcome = success ? request.success : request.failure;
-  const inOutcomes = key => (request.success?.[key]?.length || 0) + (request.failure?.[key]?.length || 0) > 0;
+  const inOutcomes = key => [request.success?.[key], request.failure?.[key]].some(v => (Array.isArray(v) ? v.length > 0 : v != null));
   const cure = { conditionChanges: c => c.action === 'remove', limbChanges: c => c.status === 'ok' };
   const pick = (key, top) => (inOutcomes(key) ? outcome[key] || [] : top.filter(c => cure[key](c) === success));
-  return { conditionChanges: pick('conditionChanges', conditionChanges), limbChanges: pick('limbChanges', limbChanges) };
+  // Quests, a shop, a companion or a departure in an outcome happen only with that outcome;
+  // at the top they stand whatever the roll (but nobody offers to join after a failed check)
+  const either = (key, top) => (inOutcomes(key) ? outcome[key] || null : top);
+  return {
+    conditionChanges: pick('conditionChanges', conditionChanges),
+    limbChanges: pick('limbChanges', limbChanges),
+    questChanges: inOutcomes('questChanges') ? outcome.questChanges || [] : questChanges,
+    shop: either('shop', shop),
+    recruit: inOutcomes('recruit') ? outcome.recruit || null : success ? recruit : null,
+    departure: either('departure', departure)
+  };
 }

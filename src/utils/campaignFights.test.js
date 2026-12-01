@@ -34,7 +34,7 @@ describe('fights in a campaign', () => {
   });
 
   it('Duncan starts a fight with creatures of the bestiary, elites included', async () => {
-    const bestiary = encounterCandidates(2);
+    const bestiary = encounterCandidates(3);
     const id = bestiary.creatures[0].id;
     const payload = {
       narracion: 'Un bandido salta del camino.', usaTirada: false, danio: 0, curacion: 0, oro: 0, experiencia: 0, opciones: ['Luchar'],
@@ -42,7 +42,7 @@ describe('fights in a campaign', () => {
     };
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] }) }));
     const reply = await generateDMResponse({ playerAction: 'Sigo por el camino', character, world, bestiary, apiKeys: ['clave-de-prueba-123'] });
-    const [group] = resolveCombatRequest(reply.combat, 2);
+    const [group] = resolveCombatRequest(reply.combat, 3);
     expect(group).toMatchObject({ name: 'Grak', elite: true, count: 1 });
     expect(group.monster.hp).toBeGreaterThan(getMonster(id).hp);
   });

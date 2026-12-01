@@ -126,9 +126,11 @@ export function payPartyReward(party, reward, receiverId) {
  * Damage, healing and gold of a scene. Damage and healing go to the members in
  * `damageTargets` / `healingTargets` (names, ids or "todos"; whoever acts when
  * missing), each the full amount; the gold changes the purse once. A member who
- * drops to 0 HP is patched up by Duncan (half their HP); his fee, half of the
- * purse, is paid once however many fell.
- * @returns {{ party, knockedOut: { id, name, hp }[], goldLost, hit: string[], healed: string[] }}
+ * drops to 0 HP is tended by the companions still standing (back on their feet
+ * with 1 HP, `tended: true`, no fee); when nobody stands, Duncan patches them up
+ * by his fireplace (half their HP) and his fee, half of the purse, is paid once
+ * however many fell (`rescued: true`: the group wakes up in the tavern).
+ * @returns {{ party, knockedOut: { id, name, hp, tended? }[], goldLost, rescued, hit: string[], healed: string[] }}
  */
 export function applySceneEffects(party, actorId, { damage = 0, healing = 0, goldChange = 0, damageTargets = null, healingTargets = null } = {}) {
   const hurt = damage > 0 ? resolveTargets(party, damageTargets, actorId) : [];
@@ -147,12 +149,18 @@ export function applySceneEffects(party, actorId, { damage = 0, healing = 0, gol
     })
   };
   let goldLost = 0;
-  if (knockedOut.length) {
+  const down = new Set(knockedOut.map(k => k.id));
+  const standing = next.members.some(m => !down.has(m.id) && (Number(m.hp) || 0) > 0);
+  if (knockedOut.length && standing) {
+    // The others are there: they bring the fallen round, nobody goes to the fireplace
+    knockedOut.forEach(k => Object.assign(k, { hp: 1, tended: true }));
+    next.members = next.members.map(m => (down.has(m.id) ? { ...m, hp: 1 } : m));
+  } else if (knockedOut.length) {
     goldLost = Math.floor(gold / 2);
     gold = roundCoins(gold - goldLost);
   }
   const name = id => memberById(party, id)?.name;
-  return { party: { ...next, gold }, knockedOut, goldLost, hit: hurt.map(name), healed: cured.map(name) };
+  return { party: { ...next, gold }, knockedOut, goldLost, rescued: knockedOut.length > 0 && !standing, hit: hurt.map(name), healed: cured.map(name) };
 }
 
 /**
