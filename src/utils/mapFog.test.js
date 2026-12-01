@@ -1,12 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
   hasFog, isKnown, initFog, occupiedNodeIds, mentionedNodes, discoverNodes, revealOccupied,
-  neighbourIds, canTravelTo, explorationFind, discoveryLine, memberMarkers, MARKER_COLORS
+  neighbourIds, canTravelTo, explorationFind, discoveryLine, memberMarkers, visibleMarkers
 } from './mapFog';
 import { migrateCampaign } from './campaignStorage';
 import { buildDMPrompt } from './dmPrompt';
-import { createParty, LOCAL_CONTROLLER } from './party';
-import { startApart } from './splitParty';
+import { createParty, LOCAL_CONTROLLER, PARTY_COLORS, addMember, removeMember, normalizeParty, withColors } from './party';
+import { startApart, moveGroup, knows, meetCurrent } from './splitParty';
 
 const node = (id, name, status = 'discovered', extra = {}) => ({ id, name, status, x: 10, y: 10, desc: `Desc ${name}`, ...extra });
 const baseWorld = () => ({
@@ -122,7 +122,7 @@ describe('members on the map', () => {
     const party = createParty([hero('Aria'), hero('brom', { controlledBy: 'p2' })]);
     const markers = memberMarkers(party, baseWorld(), { isMine: m => m.controlledBy === LOCAL_CONTROLLER });
     expect(markers.map(m => [m.name, m.initial, m.nodeId, m.mine])).toEqual([['Aria', 'A', 'tavern', true], ['brom', 'B', 'tavern', false]]);
-    expect(markers.map(m => m.color)).toEqual(MARKER_COLORS.slice(0, 2));
+    expect(markers.map(m => m.color)).toEqual(PARTY_COLORS.slice(0, 2));
     expect(markers[0].active).toBe(true);
   });
 
@@ -155,5 +155,83 @@ describe('saved campaigns and Duncan', () => {
     expect(prompt).toContain('Lugares cercanos que el grupo aún no conoce: Viejo Molino Quebrado.');
     const allKnown = buildDMPrompt({ playerAction: 'x', character: hero('Aria'), world: { ...world, knownNodeIds: ['tavern', 'mill'] }, history: [], d20: 10 });
     expect(allKnown).not.toContain('Lugares cercanos');
+  });
+});
+
+describe('each member keeps their colour', () => {
+  it('a new party gives the colours in order', () => {
+    const party = createParty([hero('Aria'), hero('Brom'), hero('Cira')]);
+    expect(party.members.map(m => m.color)).toEqual(PARTY_COLORS.slice(0, 3));
+  });
+
+  it('nobody changes colour when someone leaves, and a newcomer takes the free one', () => {
+    const party = createParty([hero('Aria'), hero('Brom'), hero('Cira')]);
+    const left = removeMember(party, party.members[0].id).party;
+    expect(left.members.map(m => m.color)).toEqual(PARTY_COLORS.slice(1, 3));
+    const joined = addMember(left, hero('Dana')).party;
+    expect(joined.members.map(m => m.color)).toEqual([PARTY_COLORS[1], PARTY_COLORS[2], PARTY_COLORS[0]]);
+    const markers = memberMarkers(joined, baseWorld());
+    expect(markers.map(m => m.color)).toEqual([PARTY_COLORS[1], PARTY_COLORS[2], PARTY_COLORS[0]]);
+  });
+
+  it('older saves get them by their current order; repeated ones are fixed', () => {
+    const party = normalizeParty({ party: { members: [hero('Aria', { id: 'a' }), hero('Brom', { id: 'b' })], gold: 0 } });
+    expect(party.members.map(m => m.color)).toEqual(PARTY_COLORS.slice(0, 2));
+    const repeated = withColors({ members: [{ id: 'a', color: PARTY_COLORS[2] }, { id: 'b', color: PARTY_COLORS[2] }] });
+    expect(repeated.members.map(m => m.color)).toEqual([PARTY_COLORS[2], PARTY_COLORS[0]]);
+    expect(withColors(repeated)).toBe(repeated);
+  });
+});
+
+describe('who knows whom', () => {
+  const apartParty = () => {
+    const fresh = createParty([hero('Aria'), hero('Brom'), hero('Cira')]);
+    const [a, b, c] = fresh.members.map(m => m.id);
+    return { ids: [a, b, c], party: meetCurrent(startApart(fresh, { [a]: 'mill', [b]: 'dock', [c]: 'mill' }, { meetingNodeId: 'tavern' })) };
+  };
+
+  it('together, everybody knows everybody', () => {
+    const party = createParty([hero('Aria'), hero('Brom')]);
+    expect(knows(party, party.members[0].id, party.members[1].id)).toBe(true);
+  });
+
+  it('apart, only those in the same group know each other', () => {
+    const { ids: [a, b, c], party } = apartParty();
+    expect(knows(party, a, c)).toBe(true);
+    expect(knows(party, a, b)).toBe(false);
+  });
+
+  it('once two groups meet they keep knowing each other', () => {
+    const { ids: [a, b], party } = apartParty();
+    const brom = party.split.groups.find(g => g.memberIds.includes(b));
+    const met = meetCurrent(moveGroup(party, brom.id, 'mill').party);
+    expect(knows(met, a, b)).toBe(true);
+    // Apart again: still acquainted
+    const again = meetCurrent({ ...met, split: party.split });
+    expect(knows(again, a, b)).toBe(true);
+    expect(meetCurrent(again)).toBe(again);
+  });
+
+  it('older saves: those together now know each other; the saved pairs are kept', () => {
+    const { ids: [a, b], party } = apartParty();
+    const old = { ...party };
+    delete old.acquaintances;
+    const loaded = normalizeParty({ party: old });
+    expect(knows(loaded, a, b)).toBe(false);
+    const saved = normalizeParty({ party: { ...party, acquaintances: [...party.acquaintances, [a, b], ['x', a]] } });
+    expect(knows(saved, a, b)).toBe(true);
+    expect(saved.acquaintances.some(pair => pair.includes('x'))).toBe(false);
+  });
+
+  it('online, a player sees on the map only theirs and those they know', () => {
+    const { ids: [a, b, c], party } = apartParty();
+    const markers = memberMarkers(party, baseWorld());
+    expect(visibleMarkers(markers, party, [b]).map(m => m.id)).toEqual([b]);
+    expect(visibleMarkers(markers, party, [a]).map(m => m.id)).toEqual([a, c]);
+    const brom = party.split.groups.find(g => g.memberIds.includes(b));
+    const met = meetCurrent(moveGroup(party, brom.id, 'mill').party);
+    expect(visibleMarkers(memberMarkers(met, baseWorld()), met, [b]).map(m => m.id)).toEqual([a, b, c]);
+    // Alone (or a viewer without characters): everyone
+    expect(visibleMarkers(markers, party, null)).toHaveLength(3);
   });
 });

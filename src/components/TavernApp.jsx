@@ -48,17 +48,17 @@ import {
 import { huntChangesAfterVictory, withHuntTargets } from '../utils/localQuests';
 import {
   createParty, activeSheet, memberSheet, memberSheets, updateMember, setActiveMember, mergeHeroes,
-  addMember, removeMember, transferItem, describeCompanions, findMemberByName, partyLevel, MAX_PARTY, members as membersOf
+  addMember, removeMember, transferItem, describeCompanions, findMemberByName, partyLevel, MAX_PARTY, members as membersOf, withColors
 } from '../utils/party';
 import {
   restParty, finishFight, storyXp, payPartyReward, longRestCost, applySceneEffects, applySceneConditions, applySceneLimbs
 } from '../utils/partyActions';
 import { makeRecruitOffer, departingMember, withoutOfferChoices } from '../utils/recruit';
-import { initFog, revealOccupied, discoverNodes, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers } from '../utils/mapFog';
+import { initFog, revealOccupied, discoverNodes, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers, visibleMarkers } from '../utils/mapFog';
 import {
   isSplit, groupOf, groupById, groupsOf, sceneIdOf, chronicleKey, chronicleKeyOf, scopeParty, unscopeParty, inScope, sceneWorld, withCurrentNode,
   sceneMessages, tagNewMessages, moveGroup, meetingNames, tavernNodeOf, placeGroupAt, setHook, setSuggestions, countSceneTurn, laneQueue, joinNames, groupNames,
-  readablePrologues, visibleScenes, placeNewMember, isOriginsCampaign
+  readablePrologues, visibleScenes, placeNewMember, isOriginsCampaign, meetCurrent
 } from '../utils/splitParty';
 import { sceneNoteFor, hookLabel, zonesFor, suggestZone, zoneIntro } from '../utils/origins';
 import { sceneApiKeys, lentKeysByScene, sharedLentKeys, fallbackKeys, askWithKeyFallback } from '../utils/sceneKeys';
@@ -133,7 +133,8 @@ export default function TavernApp({
   const partyRef = useRef(party);
   const setParty = next => {
     const before = partyRef.current;
-    const value = typeof next === 'function' ? next(before) : next;
+    // Every member keeps a colour, and those who are together know each other (see party.js, splitParty.js)
+    const value = meetCurrent(withColors(typeof next === 'function' ? next(before) : next));
     partyRef.current = value;
     setPartyState(value);
     // The last ones apart got together (or the others left): the party is where that group was,
@@ -1780,8 +1781,10 @@ export default function TavernApp({
     ? heroes.filter(h => !sceneHeroes.some(s => s.id === h.id) && (!viewerIds || viewerIds.includes(h.id))).map(h => ({ ...h, place: placeOfMember(h.id) }))
     : [];
   const memberPlaces = apart ? Object.fromEntries(heroes.map(h => [h.id, placeOfMember(h.id)])) : null;
-  // Every member on the map (see mapFog.js): the host's own characters are marked as theirs
-  const mapMembers = memberMarkers(party, worldState, { isMine: m => !room || canControl(room, room.hostId, m.id) });
+  // Every member on the map (see mapFog.js): the host's own characters are marked as theirs;
+  // online, the host sees only theirs and those they know (unless the scenes are shared)
+  const allMapMembers = memberMarkers(party, worldState, { isMine: m => !room || canControl(room, room.hostId, m.id) });
+  const mapMembers = room && !room.shareScenes ? visibleMarkers(allMapMembers, party, (hostActors || []).map(h => h.id)) : allMapMembers;
   const meetingNodeId = apart && groupById(party, sceneId)?.hook ? party.split.meetingNodeId : null;
   const sceneTabs = apart && scenes.length > 1 ? scenes.map(s => ({ id: s.id, label: s.names, place: s.place, active: s.id === shownScene, spotlight: s.spotlight })) : [];
   const chatLength = room?.chat.length || 0;

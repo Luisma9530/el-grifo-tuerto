@@ -22,13 +22,13 @@
 // on the map): the party may venture into the unknown, one step at a time.
 //
 // Markers (`memberMarkers`): one per member, at the node where their group is
-// (together: the current node), with an initial and a colour of their own, and
-// `mine` for the characters this screen plays.
+// (together: the current node), with their initial and their own colour (saved
+// in each member, see party.js), and `mine` for the characters this screen plays.
+// Online, `visibleMarkers` keeps only the members a player may see: theirs and
+// those their characters know (see splitParty.js: who knows whom).
 
-import { isSplit, groupOf } from './splitParty';
-
-/** One colour per seat of the party (MAX_PARTY = 4), then they repeat. */
-export const MARKER_COLORS = ['#f59e0b', '#38bdf8', '#a78bfa', '#34d399', '#f472b6', '#f87171'];
+import { isSplit, groupOf, knows } from './splitParty';
+import { PARTY_COLORS } from './party';
 
 const fold = text => String(text || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const LEADING_ARTICLE = /^(el|la|los|las|the)\s+/;
@@ -135,9 +135,19 @@ export function memberMarkers(party, world, { isMine = () => true, activeId = pa
     id: m.id,
     name: m.name,
     initial: initialOf(m.name),
-    color: MARKER_COLORS[i % MARKER_COLORS.length],
+    color: m.color || PARTY_COLORS[i % PARTY_COLORS.length],
     nodeId: (isSplit(party) ? groupOf(party, m.id)?.nodeId : null) || here,
     mine: Boolean(isMine(m)),
     active: m.id === activeId
   }));
+}
+
+/**
+ * The markers a player may see: those of their characters (`viewerIds`) and of
+ * the members any of them knows. `viewerIds` null or empty: everyone (alone, or
+ * a viewer without characters).
+ */
+export function visibleMarkers(markers, party, viewerIds = null) {
+  if (!viewerIds?.length) return markers;
+  return markers.filter(m => viewerIds.some(v => knows(party, v, m.id) || (groupOf(party, v) && groupOf(party, v) === groupOf(party, m.id))));
 }

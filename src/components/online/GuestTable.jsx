@@ -3,7 +3,7 @@ import { ArrowLeft, Wifi, WifiOff, Loader2, ScrollText, Swords, Shield, Users, M
 import PartyPanel from '../game/PartyPanel';
 import StoryStream from '../game/StoryStream';
 import WorldMapPanel from '../game/WorldMapPanel';
-import { memberMarkers } from '../../utils/mapFog';
+import { memberMarkers, visibleMarkers } from '../../utils/mapFog';
 import { MobileTabBar, SideColumn } from '../game/GameLayout';
 import RoomPanel from './RoomPanel';
 import { CombatView, LevelUpModal, preloadGameParts } from '../game/lazyParts';
@@ -143,7 +143,9 @@ export default function GuestTable({ code, name, kind, onLeave }) {
     if (who) setSelectedId(who);
   };
   // Every member on the map (see mapFog.js): this player's characters are marked as theirs
-  const mapMembers = memberMarkers(view.party, view.world, { isMine: m => canControl(shared, playerId, m.id), activeId: character.id });
+  // (before meeting the others, only theirs and those they know, unless the host shares the scenes)
+  const allMapMembers = memberMarkers(view.party, view.world, { isMine: m => canControl(shared, playerId, m.id), activeId: character.id });
+  const mapMembers = shared?.shareScenes ? allMapMembers : visibleMarkers(allMapMembers, view.party, mine.map(h => h.id));
   const meetingNodeId = apart && groupById(view.party, shownScene)?.hook ? view.party.split.meetingNodeId : null;
   // Where a new character may start (a campaign that started apart): the zones on the map
   const startZones = isOriginsCampaign(view.party) ? zonesFor(view.world).filter(z => view.world.mapNodes?.some(n => n.id === z.id)) : [];
