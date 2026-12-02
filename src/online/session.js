@@ -8,6 +8,7 @@
 //   host → all     { t: 'welcome', to, ok, error?, hostId }
 //                  { t: 'state', full?, s: { section: value } }   only the sections that changed
 //                  { t: 'notice', to, text }               an intent was refused (only for that player)
+//                  { t: 'whispers', to, b, s }             a human DM's whispers, encrypted for that player (whispers.js)
 //
 // A player may lend their Gemini key to the host (intent 'lend'): it travels
 // encrypted for the host alone and the host keeps it only in memory (see
@@ -20,6 +21,7 @@ import { publicOnly, sameKey, verifyText, signText, createRateLimiter, randomId 
 import { changedSections, publicRoom } from './snapshot';
 import { createLendingOffer, verifyLendingOffer, sealKey, openSealedKey, createKeyVault, isPlausibleGeminiKey, keyPrint, MAX_LENT_PER_PLAYER } from './keyLending';
 import { rememberSecret, forgetSecret } from './security';
+import { createWhisperKeys, buildWhisperMessage, readWhisperMessage } from './whispers';
 
 export const STATE_THROTTLE_MS = 300;
 export const HELLO_RETRY_MS = 2000;
@@ -34,10 +36,11 @@ export const HELLO_RETRY_MS = 2000;
  * @param onChange (room, identities) => void: the room changed (to render and save it)
  * @param signer { publicJwk, privateJwk } the host's signing key (to offer key lending; without it, no lending)
  * @param onLending (lenderIds, counts) => void: who has lent keys (and how many each) changed
+ * @param getWhispers (playerId) => [{ id, at, text }] | null: a human DM's whispers to that player (null: none to send)
  */
 export function createHostSession({
   transport, room: initialRoom, identities: savedIdentities = {}, getGame, onCombat = () => {}, onDirect = () => {}, onChange = () => {},
-  signer = null, onLending = () => {},
+  signer = null, onLending = () => {}, getWhispers = () => null,
   throttleMs = STATE_THROTTLE_MS, rateLimit = createRateLimiter({ max: 8, windowMs: 5000 }),
   helloGraceMs = 6000, now = () => Date.now()
 }) {
@@ -51,6 +54,8 @@ export function createHostSession({
   // Lent keys: only here, in memory (see keyLending.js)
   const vault = createKeyVault();
   let lendingOffer = null; // { privateKey, offer } once made
+  // Each player's key for whispers (public halves, this session only: see whispers.js)
+  const whisperKeys = new Map();
   // (who lent and the name of each slot: never the keys)
   const lendingSection = () => (lendingOffer ? { ...lendingOffer.offer, lenders: vault.lenders(), slots: vault.slots() } : null);
   const lendingChanged = () => {
@@ -126,6 +131,10 @@ export function createHostSession({
     const clean = sanitizeIntent(body);
     if (!clean.ok) return notice(msg.id, clean.error);
     if (clean.intent.type === 'lend') return handleLend(msg.id, clean.intent.sealed, clean.intent.slot);
+    if (clean.intent.type === 'whisperKey') {
+      whisperKeys.set(msg.id, clean.intent.key);
+      return sendWhispers(msg.id);
+    }
     if (clean.intent.type === 'unlend') {
       if (vault.drop(msg.id, clean.intent.slot)) lendingChanged();
       return;
@@ -144,6 +153,17 @@ export function createHostSession({
     const put = vault.put(playerId, slot, key);
     if (put === 'added') lendingChanged();
     else if (put === 'full') notice(playerId, `Ya has prestado ${MAX_LENT_PER_PLAYER} claves: retira una para prestar otra.`);
+  };
+
+  // A player's whispers, all of them again (the last ones), encrypted for them and signed
+  const sendWhispers = async playerId => {
+    const key = whisperKeys.get(playerId);
+    const list = key && signer && room.players[playerId] ? getWhispers(playerId) : null;
+    if (!list) return false;
+    const message = await buildWhisperMessage(list, { playerKey: key, playerId, code: room.code, signer });
+    if (closed) return false;
+    send(message);
+    return true;
   };
 
   const apply = (playerId, intent) => {
@@ -223,6 +243,8 @@ export function createHostSession({
     /** Who has lent a key (ids). */
     get lenders() { return vault.lenders(); },
     notice,
+    /** Send a player their whispers again (a new one was written). @returns {Promise<boolean>} sent */
+    sendWhispers,
     /** Wait until the intents received so far are handled (tests). */
     async settle() {
       await Promise.all([...chains.values()]);
@@ -250,10 +272,11 @@ export function createHostSession({
  * @param hostPrint fingerprint of the host's signing key from the link (`&h=`), if any
  * @param onChange (state) => void with
  *   { status: 'joining' | 'joined' | 'rejected', error, hostId, hostOnline, view, notices,
+ *     whispers: [{ id, at, text }] | null   (a human DM's, opened here; null until the host sends them)
  *     lending: { ready, lent, sending } }   ready: the host can receive a key; lent: the host holds mine
  */
 export function createGuestSession({ transport, identity, name, code = '', hostPrint = '', onChange = () => {}, helloRetryMs = HELLO_RETRY_MS }) {
-  let state = { status: 'joining', error: null, hostId: null, hostOnline: false, view: {}, notices: [], lending: { ready: false, lent: 0, sending: false, mine: [] } };
+  let state = { status: 'joining', error: null, hostId: null, hostOnline: false, view: {}, notices: [], whispers: null, lending: { ready: false, lent: 0, sending: false, mine: [] } };
   let lastSeq = 0;
   let closed = false;
   let gotFull = false;
@@ -273,6 +296,15 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
     return { ...state.lending, mine: mineFrom(confirmed), lent: confirmed.length, ...patch };
   };
   let checking = Promise.resolve();
+  // This player's key for a human DM's whispers (memory only, see whispers.js)
+  const whisperKeys = createWhisperKeys().catch(err => {
+    console.error(err);
+    return null;
+  });
+  const sendWhisperKey = async () => {
+    const keys = await whisperKeys;
+    if (keys) await signedSend({ type: 'whisperKey', key: keys.publicJwk });
+  };
 
   const set = patch => {
     state = { ...state, ...patch };
@@ -305,6 +337,13 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
       set({ view, lending: lendingState({}, view) });
       if (!gotFull) send({ t: 'sync', id: identity.id });
       if ('lending' in msg.s) checking = checking.then(() => checkOffer(msg.s.lending)).catch(err => console.error(err));
+    } else if (msg.t === 'whispers' && msg.to === identity.id) {
+      // Only once the host's signing key is known (checked with the lending offer)
+      checking = checking.then(async () => {
+        const keys = await whisperKeys;
+        const list = keys ? await readWhisperMessage(msg, { hostSignKey: pinned, privateKey: keys.privateKey, playerId: identity.id, code }) : null;
+        if (list && !closed) set({ whispers: list });
+      }).catch(err => console.error(err));
     } else if (msg.t === 'notice' && msg.to === identity.id && typeof msg.text === 'string') {
       set({ notices: [...state.notices, { text: msg.text.slice(0, 300), at: Date.now() }].slice(-5) });
     }
@@ -326,6 +365,8 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
     const renewed = !hostKey || hostKey.x !== ok.hostKey.x || hostKey.y !== ok.hostKey.y;
     hostKey = ok.hostKey;
     set({ lending: lendingState({ ready: true }) });
+    // A new session of the host (or the first one seen): where to send the whispers
+    if (renewed) await sendWhisperKey();
     // The host came back with a new room session: lend them again (the player had chosen to)
     const held = offer.slots?.[identity.id] || [];
     if (renewed) {

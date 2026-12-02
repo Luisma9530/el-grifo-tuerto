@@ -60,7 +60,10 @@ export const publicRoom = room => ({
   ties: room.ties,
   queue: room.queue.map(q => ({ id: q.id, playerId: q.playerId, characterId: q.characterId, kind: q.kind, label: q.label })),
   chat: room.chat,
-  shareScenes: Boolean(room.shareScenes)
+  shareScenes: Boolean(room.shareScenes),
+  // Who narrates: Duncan or a human DM (and what the players asked the DM, see dmRoom.js)
+  mode: room.mode === 'dm' ? 'dm' : 'duncan',
+  requests: (room.requests || []).map(r => ({ id: r.id, kind: r.kind, playerId: r.playerId, payload: r.payload, label: r.label, at: r.at }))
 });
 
 /**

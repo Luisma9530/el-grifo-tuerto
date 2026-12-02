@@ -1,0 +1,124 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { X, Drama, Send, NotebookPen, Lock } from 'lucide-react';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
+import { playerList } from '../../online/room';
+import { MAX_WHISPER, MAX_DM_NOTES } from '../../utils/dmTable';
+import DmRequests from './DmRequests';
+
+const NOTES_SAVE_MS = 800;
+
+/**
+ * The human DM's table (see utils/dmTable.js): the players' requests, whispers to
+ * one player and the DM's private notes (saved with the campaign, never shared).
+ *
+ * room: the online room (null while it is closed: notes still work)
+ * table: { notes, whispers }
+ * onWhisper(playerId, text) → { ok, error? }; onNotes(text); onAnswer(requestId, accepted)
+ */
+export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper, onNotes, onAnswer }) {
+  useEscapeKey(isOpen, onClose);
+  const players = room ? playerList(room).filter(p => !p.isHost) : [];
+  const [to, setTo] = useState('');
+  const [text, setText] = useState('');
+  const [error, setError] = useState(null);
+  const target = players.some(p => p.id === to) ? to : players.find(p => p.connected)?.id || players[0]?.id || '';
+
+  // The notes are saved a moment after the DM stops typing (and when the panel closes)
+  const [notes, setNotes] = useState(table.notes);
+  const notesRef = useRef(notes);
+  const savedRef = useRef(table.notes);
+  useEffect(() => {
+    notesRef.current = notes;
+    if (notes === savedRef.current) return undefined;
+    const timer = setTimeout(() => {
+      savedRef.current = notes;
+      onNotes(notes);
+    }, NOTES_SAVE_MS);
+    return () => clearTimeout(timer);
+  }, [notes, onNotes]);
+  useEffect(() => () => {
+    if (notesRef.current !== savedRef.current) onNotes(notesRef.current);
+    // Only when the panel goes away
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (!isOpen) return null;
+  const sent = table.whispers.filter(w => !target || w.to === target).slice(-20).reverse();
+
+  const whisper = e => {
+    e.preventDefault();
+    const res = onWhisper(target, text);
+    if (res?.ok) {
+      setText('');
+      setError(null);
+    } else setError(res?.error || 'No se pudo enviar el susurro.');
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end bg-black/50" onClick={onClose}>
+      <aside className="w-full sm:w-[26rem] h-full bg-[#120f18] border-l border-violet-900/60 shadow-2xl overflow-y-auto" onClick={e => e.stopPropagation()} aria-label="Mesa del DM">
+        <div className="sticky top-0 z-10 flex items-center justify-between px-4 py-3 bg-[#14101c] border-b border-violet-950">
+          <h3 className="font-cinzel font-bold text-violet-100 flex items-center gap-2"><Drama className="w-4 h-4 text-violet-300" /> Mesa del DM</h3>
+          <button onClick={onClose} aria-label="Cerrar" className="p-1.5 rounded-lg text-stone-400 hover:text-stone-200 hover:bg-stone-800"><X className="w-4 h-4" /></button>
+        </div>
+
+        <div className="p-4 space-y-5 text-xs text-stone-200">
+          {!room && (
+            <p className="p-2 rounded-lg bg-sky-950/30 border border-sky-900/50 text-sky-100">
+              La sala está cerrada: ábrela («Online») para que entren los jugadores. Tus notas se guardan igual.
+            </p>
+          )}
+
+          {room?.requests?.length > 0 && (
+            <section>
+              <h4 className="font-cinzel font-bold text-amber-200 mb-1.5">Peticiones</h4>
+              <DmRequests room={room} onAnswer={onAnswer} />
+            </section>
+          )}
+
+          {/* Whispers: only that player reads them (encrypted for them) */}
+          <section>
+            <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><Lock className="w-3.5 h-3.5" /> Susurros</h4>
+            {players.length === 0 ? (
+              <p className="text-stone-500">Aún no hay jugadores en la sala.</p>
+            ) : (
+              <form onSubmit={whisper} className="space-y-1.5">
+                <label className="flex items-center gap-1.5 text-stone-400">
+                  Para:
+                  <select value={target} onChange={e => setTo(e.target.value)} className="flex-1 bg-[#1a1523] border border-stone-700 rounded px-1.5 py-1 text-stone-100">
+                    {players.map(p => <option key={p.id} value={p.id}>{p.name}{p.connected ? '' : ' (sin conexión: lo leerá al volver)'}</option>)}
+                  </select>
+                </label>
+                <textarea value={text} onChange={e => setText(e.target.value)} maxLength={MAX_WHISPER} rows={3}
+                  placeholder="Solo lo leerá ese jugador…" aria-label="Texto del susurro"
+                  className="w-full bg-[#1a1523] border border-stone-700 focus:border-violet-500 rounded-lg px-2 py-1.5 text-xs text-stone-100 focus:outline-none resize-y" />
+                {error && <p className="text-red-300">{error}</p>}
+                <button type="submit" disabled={!text.trim() || !target} className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-600 disabled:opacity-40 text-white font-bold flex items-center gap-1.5">
+                  <Send className="w-3.5 h-3.5" /> Susurrar
+                </button>
+              </form>
+            )}
+            {sent.length > 0 && (
+              <ul className="mt-2 space-y-1 max-h-48 overflow-y-auto">
+                {sent.map(w => (
+                  <li key={w.id} className="px-2 py-1 rounded bg-black/30 border border-stone-800">
+                    <span className="text-violet-300">→ {w.toName || 'jugador'}:</span> <span className="text-stone-300 whitespace-pre-line">{w.text}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          {/* Private notes, saved with the campaign */}
+          <section>
+            <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><NotebookPen className="w-3.5 h-3.5" /> Notas del DM</h4>
+            <textarea value={notes} onChange={e => setNotes(e.target.value)} onBlur={() => { if (notes !== savedRef.current) { savedRef.current = notes; onNotes(notes); } }}
+              maxLength={MAX_DM_NOTES} rows={12} aria-label="Notas privadas del DM"
+              placeholder="Planes, secretos, nombres de PNJ… Solo las ves tú y se guardan con la partida."
+              className="w-full bg-[#1a1523] border border-stone-700 focus:border-violet-500 rounded-lg px-2 py-1.5 text-xs text-stone-100 focus:outline-none resize-y font-mono" />
+          </section>
+        </div>
+      </aside>
+    </div>
+  );
+}

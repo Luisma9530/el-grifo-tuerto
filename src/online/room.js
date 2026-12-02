@@ -17,7 +17,14 @@
 //     queue:   [{ id, playerId, characterId, kind, payload, label }]
 //     chat:    [{ id, playerId, name, text, at }]
 //     shareScenes: false   // while the party is apart, players may read the others' scenes (host's choice)
+//     mode: 'duncan' | 'dm'   // who narrates: Duncan (the AI) or the host as a human DM (see dmRoom.js)
+//     requests: [{ id, kind, playerId, payload, label, at }]   // human DM: what the players ask the DM (dmRoom.js)
+//     askedAt: { ['kind:playerId']: time }                     // human DM: last request of each kind, for the cooldown
 //   }
+//
+// With a human DM (`mode: 'dm'`) the host only directs: they never play a character,
+// there are no votes (a leftover character waits until a player chooses it) and the
+// room has one more seat (the DM's).
 //
 // Who controls a character: whoever claimed it, else whoever won its vote, else the
 // host. When that player is disconnected the host plays it for the time being; it
@@ -53,7 +60,12 @@ export function cleanName(text) {
 
 export const sameName = (a, b) => cleanName(a).toLocaleLowerCase('es') === cleanName(b).toLocaleLowerCase('es');
 
-export function createRoom({ code, hostId, hostName }) {
+export const ROOM_MODES = ['duncan', 'dm'];
+export const isDmRoom = room => room?.mode === 'dm';
+/** Players connected at once: the DM does not take a player's seat. */
+export const seatLimit = room => MAX_PLAYERS + (isDmRoom(room) ? 1 : 0);
+
+export function createRoom({ code, hostId, hostName, mode = 'duncan' }) {
   return {
     code,
     hostId,
@@ -64,8 +76,19 @@ export function createRoom({ code, hostId, hostName }) {
     ties: {},
     queue: [],
     chat: [],
-    shareScenes: false
+    shareScenes: false,
+    mode: ROOM_MODES.includes(mode) ? mode : 'duncan',
+    requests: [],
+    askedAt: {}
   };
+}
+
+/** Choose who narrates (only when the room opens: the host's choice). */
+export function setRoomMode(room, mode) {
+  if (!ROOM_MODES.includes(mode) || mode === room.mode) return room;
+  const next = { ...room, mode, requests: [], askedAt: {} };
+  // (a human DM has no votes: the leftover characters wait for a player)
+  return mode === 'dm' ? { ...next, voted: {}, votes: {}, ties: {} } : next;
 }
 
 /** The host lets the players read the scenes of the others (or not) while the party is apart. */
@@ -82,7 +105,11 @@ export function restoreRoom(saved, { hostId, hostName } = {}) {
   });
   if (hostId && hostId !== room.hostId) return null;
   if (hostName) players[room.hostId] = { ...players[room.hostId], name: cleanName(hostName) };
-  return { ...room, players, queue: [], ties: saved.ties || {}, chat: Array.isArray(saved.chat) ? saved.chat.slice(-MAX_CHAT) : [], shareScenes: saved.shareScenes === true };
+  // (the requests to the DM were for that session: they are asked again)
+  return {
+    ...room, players, queue: [], ties: saved.ties || {}, chat: Array.isArray(saved.chat) ? saved.chat.slice(-MAX_CHAT) : [], shareScenes: saved.shareScenes === true,
+    mode: ROOM_MODES.includes(saved.mode) ? saved.mode : 'duncan', requests: [], askedAt: {}
+  };
 }
 
 export const playerList = room => Object.values(room?.players || {});
@@ -103,14 +130,14 @@ export function joinPlayer(room, { id, name }) {
   if (existing) {
     if (existing.isHost) return { ok: false, error: 'Ese identificador es el del anfitrión.' };
     if (!sameName(existing.name, clean)) return { ok: false, error: 'Ese jugador entró con otro nombre.' };
-    if (!existing.connected && connectedPlayers(room).length >= MAX_PLAYERS) return { ok: false, error: `La sala está llena (máximo ${MAX_PLAYERS} jugadores).` };
+    if (!existing.connected && connectedPlayers(room).length >= seatLimit(room)) return { ok: false, error: `La sala está llena (máximo ${MAX_PLAYERS} jugadores).` };
     return { ok: true, room: { ...room, players: { ...room.players, [id]: { ...existing, connected: true } } }, rejoined: true };
   }
   if (playerList(room).some(p => sameName(p.name, clean))) {
     return { ok: false, error: `Ya hay alguien llamado «${clean}» en la sala. Elige otro nombre (o, si eras tú, entra desde el mismo navegador).` };
   }
-  if (connectedPlayers(room).length >= MAX_PLAYERS) return { ok: false, error: `La sala está llena (máximo ${MAX_PLAYERS} jugadores).` };
-  if (playerList(room).length >= MAX_PLAYERS * 2) return { ok: false, error: 'Hay demasiados jugadores apuntados: el anfitrión puede quitar a los que ya no están.' };
+  if (connectedPlayers(room).length >= seatLimit(room)) return { ok: false, error: `La sala está llena (máximo ${MAX_PLAYERS} jugadores).` };
+  if (playerList(room).length >= seatLimit(room) * 2) return { ok: false, error: 'Hay demasiados jugadores apuntados: el anfitrión puede quitar a los que ya no están.' };
   return {
     ok: true,
     rejoined: false,
@@ -146,7 +173,8 @@ export function removePlayer(room, id) {
     claims: drop(room.claims),
     voted: drop(room.voted),
     votes,
-    queue: room.queue.filter(q => q.playerId !== id)
+    queue: room.queue.filter(q => q.playerId !== id),
+    requests: (room.requests || []).filter(r => r.playerId !== id)
   };
 }
 
@@ -209,6 +237,7 @@ export const leftoverCharacters = (room, characterIds) => characterIds.filter(ci
  * player, themselves included). The vote is tallied again right away.
  */
 export function castVote(room, voterId, characterId, candidateId, characterIds) {
+  if (isDmRoom(room)) return { ok: false, error: 'Con DM humano no se vota: los personajes libres los elige quien quiera jugarlos.' };
   if (!isConnected(room, voterId)) return { ok: false, error: 'Solo votan los jugadores conectados.' };
   if (!leftoverCharacters(room, characterIds).includes(characterId)) return { ok: false, error: 'Ese personaje ya tiene jugador: no se vota.' };
   if (!isConnected(room, candidateId)) return { ok: false, error: 'Solo se puede votar a un jugador conectado.' };
@@ -251,6 +280,8 @@ export function tallyAll(room, characterIds) {
   const keep = new Set(leftoverCharacters(room, characterIds));
   const only = map => Object.fromEntries(Object.entries(map).filter(([cid]) => keep.has(cid)));
   next = { ...next, voted: only(next.voted), votes: only(next.votes), ties: only(next.ties), claims: Object.fromEntries(Object.entries(next.claims).filter(([cid]) => characterIds.includes(cid))) };
+  // A human DM: no votes (the leftover characters wait for a player to choose them)
+  if (isDmRoom(next)) return { ...next, voted: {}, votes: {}, ties: {} };
   keep.forEach(cid => { next = tallyVote(next, cid); });
   return next;
 }
@@ -329,5 +360,6 @@ export const lastChatAt = chat => (chat || []).reduce((max, line) => Math.max(ma
 /** What a saved room keeps between sessions of the host (no queue: it was for that session). */
 export const roomToSave = room => ({
   code: room.code, hostId: room.hostId, players: room.players, claims: room.claims, voted: room.voted, votes: room.votes, ties: room.ties, chat: room.chat.slice(-30),
-  shareScenes: Boolean(room.shareScenes)
+  shareScenes: Boolean(room.shareScenes),
+  mode: isDmRoom(room) ? 'dm' : 'duncan'
 });

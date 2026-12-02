@@ -11,8 +11,9 @@ export const EquipmentPanel = lazyWithPreload(() => import('./EquipmentPanel'));
 export const QuestJournal = lazyWithPreload(() => import('./QuestJournal'));
 export const DiceRollerTray = lazyWithPreload(() => import('./DiceRollerTray'));
 export const HostRoomDrawer = lazyWithPreload(() => import('../online/HostRoomDrawer'));
+export const DmTableDrawer = lazyWithPreload(() => import('../online/DmTableDrawer'));
 
-const ALL = [CombatView, LevelUpModal, ShopModal, SpellsTab, EquipmentPanel, QuestJournal, DiceRollerTray, HostRoomDrawer];
+const ALL = [CombatView, LevelUpModal, ShopModal, SpellsTab, EquipmentPanel, QuestJournal, DiceRollerTray, HostRoomDrawer, DmTableDrawer];
 
 /** Download every part of the game screen (call it when the browser is idle). */
 export function preloadGameParts() {

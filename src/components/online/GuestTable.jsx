@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState, lazy, Suspense } from 'react';
-import { ArrowLeft, Wifi, WifiOff, Loader2, ScrollText, Swords, Shield, Users, Map as MapIcon } from 'lucide-react';
+import { ArrowLeft, Wifi, WifiOff, Loader2, ScrollText, Swords, Shield, Users, Map as MapIcon, Lock } from 'lucide-react';
 import PartyPanel from '../game/PartyPanel';
 import StoryStream from '../game/StoryStream';
 import WorldMapPanel from '../game/WorldMapPanel';
-import { memberMarkers, visibleMarkers, memberView } from '../../utils/mapFog';
+import { memberMarkers, visibleMarkers, memberView, isKnown } from '../../utils/mapFog';
 import { MobileTabBar, SideColumn } from '../game/GameLayout';
 import RoomPanel from './RoomPanel';
 import { CombatView, LevelUpModal, preloadGameParts } from '../game/lazyParts';
@@ -11,7 +11,8 @@ import { whenIdle } from '../../utils/lazyWithPreload';
 import OnlineToast from './OnlineToast';
 import { useGuestRoom } from '../../online/useOnlineRoom';
 import { roomLink } from '../../online/transport';
-import { controllerOf, canControl, playerName, claimOf, unreadChatCount, lastChatAt, normalizeCode } from '../../online/room';
+import { controllerOf, canControl, playerName, claimOf, unreadChatCount, lastChatAt, normalizeCode, isDmRoom } from '../../online/room';
+import { pendingRequest } from '../../online/dmRoom';
 import { getStoredGeminiKeys } from '../../utils/geminiKeys';
 import { useMediaQuery, WIDE_LAYOUT } from '../../hooks/useMediaQuery';
 import { sheetIntents } from '../../online/actions';
@@ -29,6 +30,7 @@ import { zonesFor, suggestZone, fitLabel } from '../../utils/origins';
 const CharacterWizard = lazy(() => import('../wizard/CharacterWizard'));
 
 const HOST_ONLY = 'Esto lo decide el anfitrión (descansos, tiendas, viajes, compañeros y repartir objetos se hacen en su pantalla). Si el grupo está separado, cada uno viaja con el suyo desde el mapa.';
+const DM_ONLY = 'Esto lo decide el DM (descansos, tiendas, compañeros y repartir objetos). Para viajar, pulsa un lugar del mapa y el DM decidirá.';
 
 /**
  * A player's table in someone else's room: the game as the host shares it, and
@@ -87,9 +89,19 @@ export default function GuestTable({ code, name, kind, onLeave }) {
   const chatOnScreen = sideTab === 'room' && (wide ? (!encounter || railOpen) : mobileTab === 'side');
   if (chatOnScreen && lastChatAt(chat) > chatSeenAt) setChatSeenAt(lastChatAt(chat));
   const unreadChat = chatOnScreen ? 0 : unreadChatCount(chat, playerId, chatSeenAt);
-  const notice = localNotice || room.notices[0]?.text || null;
+  // A human DM directs this room (see dmRoom.js): their whispers reach only this player
+  const dm = isDmRoom(shared);
+  const dmName = dm ? playerName(shared, shared.hostId) : '';
+  const whispers = room.whispers || [];
+  const lastWhisper = whispers[whispers.length - 1] || null;
+  // (the whispers that were there when this player came in are not news: only the later ones pop up)
+  const [whisperSeen, setWhisperSeen] = useState(null);
+  if (room.whispers && whisperSeen === null) setWhisperSeen(lastWhisper?.id || '');
+  const newWhisper = lastWhisper && whisperSeen !== null && lastWhisper.id !== whisperSeen ? lastWhisper : null;
+  const notice = localNotice || (newWhisper ? `🤫 ${dmName || 'El DM'} te susurra: ${newWhisper.text}` : null) || room.notices[0]?.text || null;
   const closeNotice = () => {
     if (localNotice) setLocalNotice(null);
+    else if (newWhisper) setWhisperSeen(newWhisper.id);
     else room.dismissNotice();
   };
 
@@ -133,7 +145,8 @@ export default function GuestTable({ code, name, kind, onLeave }) {
   const sceneWorldView = sceneWorld(view.world, view.party, shownLead);
   const chronicle = sceneMessages(view.chronicle || [], chronicleKey(groupById(view.party, shownScene)));
   const prologues = readablePrologues(view.party, viewerIds).map(p => ({ id: p.id, label: `Prólogo de ${p.names}${p.place ? ` (${p.place})` : ''}`, messages: sceneMessages(view.chronicle || [], p.id) }));
-  const suggestions = shownScene ? groupById(view.party, shownScene)?.suggestions || [] : meta.suggestedActions || [];
+  // (with a human DM there are no suggestions: those were Duncan's)
+  const suggestions = dm ? [] : shownScene ? groupById(view.party, shownScene)?.suggestions || [] : meta.suggestedActions || [];
   const placeOf = id => view.world.mapNodes?.find(n => n.id === groupOf(view.party, id)?.nodeId)?.name || '';
   const elsewhere = apart ? heroes.filter(h => !sceneHeroes.some(s => s.id === h.id) && (!viewerIds || viewerIds.includes(h.id))).map(h => ({ ...h, place: placeOf(h.id) })) : [];
   const sceneTabs = apart && scenes.length > 1 ? scenes.map(s => ({ id: s.id, label: s.names, place: s.place, active: s.id === shownScene, spotlight: s.spotlight })) : [];
@@ -152,7 +165,7 @@ export default function GuestTable({ code, name, kind, onLeave }) {
   const mapWorld = shared?.shareScenes ? sceneWorldView : memberView(sceneWorldView, mineIds, { strict: true });
   const meetingNodeId = apart && groupById(view.party, shownScene)?.hook ? view.party.split.meetingNodeId : null;
   // Where a new character may start (a campaign that started apart): the zones on the map
-  const startZones = isOriginsCampaign(view.party) ? zonesFor(view.world).filter(z => view.world.mapNodes?.some(n => n.id === z.id)) : [];
+  const startZones = !dm && isOriginsCampaign(view.party) ? zonesFor(view.world).filter(z => view.world.mapNodes?.some(n => n.id === z.id)) : [];
   const acts = sheetIntents(character.id);
   const mayAct = canControl(shared, playerId, character.id);
   const actFor = build => (...args) => {
@@ -162,7 +175,15 @@ export default function GuestTable({ code, name, kind, onLeave }) {
     }
     send(build(...args));
   };
-  const hostOnly = () => setLocalNotice(HOST_ONLY);
+  const hostOnly = () => setLocalNotice(dm ? DM_ONLY : HOST_ONLY);
+  // With a human DM a player asks to travel; the DM accepts or not (one request at a time, with a cooldown)
+  const myRequest = dm ? pendingRequest(shared, playerId, 'travel') : null;
+  const askTravel = node => {
+    if (!mine.length) return setLocalNotice('Primero elige o crea tu personaje.');
+    send({ type: 'travelRequest', nodeId: node.id });
+    // (a place this player does not know yet keeps its name hidden)
+    setLocalNotice(`Has pedido al DM viajar a ${isKnown(mapWorld, node.id) ? node.name : 'un lugar desconocido'}: decidirá en un momento.`);
+  };
   // Their own character: equipment (outside combat) and level up, checked by the host
   const changeEquipment = next => {
     if (!mayAct) return actFor(() => null)();
@@ -180,9 +201,12 @@ export default function GuestTable({ code, name, kind, onLeave }) {
   const storyNotice = mine.length === 0
     ? (heroes.length < MAX_PARTY
       ? 'Aún no juegas con ningún personaje: crea el tuyo («Crear mi personaje») o elige uno libre en la pestaña «Sala».'
-      : 'Aún no juegas con ningún personaje: el grupo está completo, así que elige uno libre en la pestaña «Sala» o espera a la votación.')
-    : !mayAct ? `${character.name} lo juega ${playerName(shared, controllerOf(shared, character.id))}: elige a uno de los tuyos para actuar.`
-      : laneNow.generating ? 'Duncan está respondiendo: lo que escribas esperará en la cola de la sala.' : null;
+      : `Aún no juegas con ningún personaje: el grupo está completo, así que elige uno libre en la pestaña «Sala»${dm ? '' : ' o espera a la votación'}.`)
+    : !mayAct ? (dm && controllerOf(shared, character.id) === shared.hostId
+      ? `Nadie juega con ${character.name}: elige a uno de los tuyos para actuar.`
+      : `${character.name} lo juega ${playerName(shared, controllerOf(shared, character.id))}: elige a uno de los tuyos para actuar.`)
+      : dm ? null
+        : laneNow.generating ? 'Duncan está respondiendo: lo que escribas esperará en la cola de la sala.' : null;
   const tabClass = on => `flex-1 py-2 text-center border-b-2 ${on ? 'border-amber-500 text-amber-300 bg-amber-500/10' : 'border-transparent text-stone-400'}`;
 
   return (
@@ -266,6 +290,7 @@ export default function GuestTable({ code, name, kind, onLeave }) {
               pendingRecruit={null}
               world={sceneWorldView}
               onSendAction={actFor(acts.text)}
+              narrator={dm ? { name: dmName } : null}
               onOpenGeminiConnect={() => setLocalNotice(meta.aiActive ? 'Duncan usa la clave de Gemini del anfitrión: tú no necesitas ninguna (si tienes una, puedes prestársela desde «Sala y chat» para darle más cuota).' : 'El anfitrión juega con el motor local (sin IA). Si conecta su clave de Gemini, o alguien le presta la suya desde «Sala y chat», Duncan narrará para todos.')}
               keysCount={meta.aiActive ? 1 : 0}
               onQuickCheck={skillId => actFor(acts.check)({ skillId })}
@@ -291,16 +316,32 @@ export default function GuestTable({ code, name, kind, onLeave }) {
             <button onClick={() => setSideTab('map')} className={tabClass(sideTab === 'map')}>Mapa y misiones</button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto">
+            {sideTab === 'room' && dm && (
+              <section className="mx-4 mt-4 rounded-xl border border-violet-900/60 bg-violet-950/20 p-3 text-xs" aria-label="Susurros del DM">
+                <h4 className="font-cinzel font-bold text-violet-200 mb-1.5 flex items-center gap-1.5"><Lock className="w-3.5 h-3.5" /> Susurros de {dmName}</h4>
+                {whispers.length === 0 ? (
+                  <p className="text-stone-500">Lo que el DM te diga solo a ti aparecerá aquí (nadie más lo lee).</p>
+                ) : (
+                  <ul className="space-y-1 max-h-48 overflow-y-auto">
+                    {whispers.slice().reverse().map(w => (
+                      <li key={w.id} className="px-2 py-1 rounded bg-black/30 border border-stone-800 text-stone-200 whitespace-pre-line">{w.text}</li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
             {sideTab === 'room' ? (
               <RoomPanel room={shared} me={playerId} characters={heroes} link={roomLink(shared.code, kind, undefined, room.lending?.print || hostPrint)} onIntent={send}
-                keys={{ lenders: view.lending?.lenders || [], counts: Object.fromEntries(Object.entries(view.lending?.slots || {}).map(([id, list]) => [id, Array.isArray(list) ? list.length : 0])), lending: room.lending, storedKeys, onLend: room.lendKey, onWithdraw: room.withdrawKey }} />
+                keys={dm ? null : { lenders: view.lending?.lenders || [], counts: Object.fromEntries(Object.entries(view.lending?.slots || {}).map(([id, list]) => [id, Array.isArray(list) ? list.length : 0])), lending: room.lending, storedKeys, onLend: room.lendKey, onWithdraw: room.withdrawKey }} />
             ) : (
               <WorldMapPanel
                 world={mapWorld}
-                onTravelToNode={apart ? actFor(acts.travel) : hostOnly}
+                onTravelToNode={dm ? askTravel : apart ? actFor(acts.travel) : hostOnly}
                 members={mapMembers}
                 meetingNodeId={meetingNodeId}
-                travelLocked={apart && (laneNow.generating || inCombat) ? 'Espera a que Duncan termine para viajar.' : null}
+                travelLocked={dm
+                  ? (myRequest ? 'Has pedido viajar: espera la respuesta del DM.' : inCombat ? 'En pleno combate no se viaja.' : null)
+                  : apart && (laneNow.generating || inCombat) ? 'Espera a que Duncan termine para viajar.' : null}
                 summary={view.journal?.summary || ''}
                 events={view.journal?.events || []}
                 quests={view.journal?.quests || []}
@@ -319,8 +360,12 @@ export default function GuestTable({ code, name, kind, onLeave }) {
           <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-6" role="alertdialog" aria-label="Sala en pausa">
             <div className="max-w-sm rounded-2xl bg-[#141019] border border-red-900/60 p-5 text-center space-y-2">
               <WifiOff className="w-8 h-8 mx-auto text-red-300" />
-              <p className="font-cinzel font-bold text-stone-100">Sala en pausa</p>
-              <p className="text-sm text-stone-300">El anfitrión se ha desconectado. La partida sigue en su navegador: en cuanto vuelva, continuaréis donde lo dejasteis.</p>
+              <p className="font-cinzel font-bold text-stone-100">{dm ? 'Partida en pausa' : 'Sala en pausa'}</p>
+              <p className="text-sm text-stone-300">
+                {dm
+                  ? `${dmName || 'El DM'} se ha desconectado. La partida se guarda en su navegador y sigue en pausa para todos hasta que vuelva: entonces continuaréis donde lo dejasteis.`
+                  : 'El anfitrión se ha desconectado. La partida sigue en su navegador: en cuanto vuelva, continuaréis donde lo dejasteis.'}
+              </p>
             </div>
           </div>
         )}

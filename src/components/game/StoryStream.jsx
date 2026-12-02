@@ -41,8 +41,12 @@ export default function StoryStream({
   scenes = [],
   onSelectScene = () => {},
   prologues = [],
-  memberPlaces = null
+  memberPlaces = null,
+  // A human DM directs the game (see utils/dmTable.js): { name, self } — self: this screen
+  // is the DM's (the box narrates to everyone instead of acting with a character)
+  narrator = null
 }) {
+  const narrating = Boolean(narrator?.self);
   const canPick = actors || party;
   // A prologue being read (history of a scene that already joined another one)
   const [readingId, setReadingId] = useState(null);
@@ -84,6 +88,11 @@ export default function StoryStream({
           {place && <span className="text-stone-400 truncate min-w-0 shrink-[3]">· {place}</span>}
         </div>
 
+        {narrator ? (
+          <span className="shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-violet-700/60 bg-violet-950/60 text-violet-200 text-[11px]" title="Duncan está apagado: dirige un jugador">
+            🎭 <span className="font-bold truncate max-w-[9rem]">{narrating ? 'Diriges tú' : `DM: ${narrator.name}`}</span>
+          </span>
+        ) : (
         <button
           onClick={onOpenGeminiConnect}
           className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-mono transition-all ${
@@ -103,6 +112,7 @@ export default function StoryStream({
             </>
           )}
         </button>
+        )}
       </div>
 
       {/* A party apart: its scenes and the prologues kept as history */}
@@ -167,6 +177,12 @@ export default function StoryStream({
                 🧔‍♂️
               </div>
             )}
+            {/* Avatar for a human DM */}
+            {msg.sender === 'dm' && (
+              <div className="w-10 h-10 rounded-full bg-violet-950 border border-violet-500/60 flex items-center justify-center text-xl shrink-0 shadow-md">
+                🎭
+              </div>
+            )}
 
             {/* Message Body */}
             <div
@@ -175,6 +191,8 @@ export default function StoryStream({
                   ? 'bg-amber-600 text-stone-950 font-medium rounded-tr-none'
                   : msg.sender === 'system'
                   ? 'bg-stone-900/90 border border-amber-900/50 text-stone-300 rounded-lg text-xs font-mono w-full'
+                  : msg.sender === 'dm'
+                  ? 'bg-[#181422] text-stone-200 border border-violet-900/50 rounded-tl-none font-serif text-sm sm:text-base leading-relaxed'
                   : 'bg-[#181422] text-stone-200 border border-amber-900/30 rounded-tl-none font-serif text-sm sm:text-base leading-relaxed'
               }`}
             >
@@ -195,6 +213,13 @@ export default function StoryStream({
                   <span className="text-[10px] text-stone-400 font-mono">
                     {msg.timestamp || 'Ahora'}
                   </span>
+                </div>
+              )}
+
+              {msg.sender === 'dm' && (
+                <div className="flex items-center justify-between pb-2 mb-2 border-b border-violet-950/60 font-sans text-xs">
+                  <span className="font-cinzel font-bold text-violet-200">{msg.by || 'El DM'} (Dungeon Master)</span>
+                  <span className="text-[10px] text-stone-400 font-mono">{msg.timestamp || 'Ahora'}</span>
                 </div>
               )}
 
@@ -246,7 +271,7 @@ export default function StoryStream({
         ))}
 
         {/* Typing indicator */}
-        {isGenerating && (
+        {isGenerating && !narrator && (
           <div className="flex items-center gap-3 pl-2 text-xs font-mono text-amber-400 animate-pulse">
             <div className="w-8 h-8 rounded-full bg-amber-950/60 border border-amber-600/40 flex items-center justify-center text-sm">
               🧔‍♂️
@@ -259,7 +284,7 @@ export default function StoryStream({
       </div>
 
       {/* Suggested Action Chips */}
-      {!reading && suggestedActions && suggestedActions.length > 0 && !isGenerating && (
+      {!reading && !narrating && suggestedActions && suggestedActions.length > 0 && !isGenerating && (
         <div className="px-4 py-2.5 bg-[#14101c] border-t border-amber-950/60 flex items-center gap-2 overflow-x-auto text-xs">
           <span className="text-[11px] font-mono text-stone-400 shrink-0">Opciones:</span>
           {suggestedActions.map((act, i) => (
@@ -313,7 +338,7 @@ export default function StoryStream({
           <p className="mb-2 text-[11px] text-sky-200 bg-sky-950/30 border border-sky-900/50 rounded-lg px-2.5 py-1.5" role="status">{inputNotice}</p>
         )}
         <div className="flex items-center gap-2">
-          {party.length > 1 && canPick.length > 0 && (
+          {!narrating && party.length > 1 && canPick.length > 0 && (
             <label className="shrink-0 flex items-center gap-1 bg-[#1a1523] border border-amber-900/40 rounded-xl px-2 py-2.5 text-xs text-stone-200" title="Quién actúa: la acción, las tiradas y los atajos usan su ficha">
               <span aria-hidden="true">{character.avatar || '🛡️'}</span>
               <span className="sr-only">Quién actúa</span>
@@ -335,7 +360,7 @@ export default function StoryStream({
             value={inputText}
             disabled={locked}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder={party.length > 1 ? `¿Qué hace ${character.name}?` : "¿Qué hace tu personaje? (Ej: 'Desenvaino y exijo ver al cabecilla', 'Me acerco sigiloso por la sombra')..."}
+            placeholder={narrating ? 'Narra lo que ocurre: lo leerán todos los jugadores…' : party.length > 1 ? `¿Qué hace ${character.name}?` : "¿Qué hace tu personaje? (Ej: 'Desenvaino y exijo ver al cabecilla', 'Me acerco sigiloso por la sombra')..."}
             className="flex-1 min-w-0 bg-[#1a1523] border border-amber-900/40 focus:border-amber-500 rounded-xl px-3 sm:px-4 py-3 text-sm text-stone-100 placeholder-stone-500 focus:outline-none transition-colors"
           />
           <MenuButton
@@ -349,7 +374,7 @@ export default function StoryStream({
               ...QUICK_CHECKS.map(({ id, label, icon, tone }) => ({
                 label: `Tirada de ${label}`,
                 icon: React.createElement(icon, { className: `w-4 h-4 ${tone}` }),
-                hidden: locked || !onQuickCheck,
+                hidden: locked || !onQuickCheck || narrating,
                 onClick: () => onQuickCheck(id)
               })),
               ...(onDiceRoll ? ['divider', {
@@ -366,7 +391,7 @@ export default function StoryStream({
             className="px-4 sm:px-5 py-3 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:brightness-110 disabled:opacity-40 text-stone-950 font-cinzel font-bold text-sm shadow-md transition-all flex items-center gap-1.5 shrink-0"
           >
             <Send className="w-4 h-4" />
-            <span className="hidden sm:inline">Actuar</span>
+            <span className="hidden sm:inline">{narrating ? 'Narrar' : 'Actuar'}</span>
           </button>
         </div>
 

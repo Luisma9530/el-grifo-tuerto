@@ -410,6 +410,12 @@ export default function CampaignsModal({
                             <span>🌍</span>
                             <span>{camp.world?.name}</span>
                           </span>
+                          {camp.dmTable?.enabled && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-violet-950/40 border border-violet-800/50 text-violet-200" title="La dirige un jugador como DM en una sala online (Duncan no narra)">
+                              <span>🎭</span>
+                              <span>Con DM humano</span>
+                            </span>
+                          )}
 
                           <span className="inline-flex items-center gap-1 text-[11px] font-mono text-stone-400">
                             <Shield className="w-3 h-3 text-red-400" />

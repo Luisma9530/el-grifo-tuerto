@@ -60,6 +60,7 @@ Los componentes React solo llaman a esas funciones. `src/data` son tablas del SR
 | Mundos y mapa | `data/gameData.js` (`PRESET_WORLDS`, `PRESET_CHARACTERS`), `components/game/WorldMapPanel.jsx`, `components/WorldForgeModal.jsx`; viajes en `TavernApp.handleTravelToNode`; niebla de guerra y fichas de cada miembro en `utils/mapFog.js` (`world.knownNodeIds`) |
 | Bestiario | `data/monsters.js`, `utils/bestiary.js` |
 | Online (salas) | `src/online/`: `transport.js` (Supabase o local, `onlineConfig`), `session.js` (anfitrión e invitado sin React), `useOnlineRoom.js` (hooks), `room.js` (sala, asientos, votos, cola, chat), `protocol.js` (`sanitizeIntent`, `applyIntent`), `snapshot.js` (qué se comparte), `security.js` (firmas ECDSA, `assertNoSecrets`), `actions.js`, `newHero.js`, `ownChanges.js` |
+| DM humano (fase 1: la mesa) | `utils/dmTable.js` (`campaign.dmTable`: notas, susurros, narración, tiradas sin CD), `online/dmRoom.js` (`room.mode = 'dm'`, peticiones al DM con enfriamiento `REQUEST_COOLDOWN_MS`), `online/whispers.js` (susurros cifrados al jugador y firmados por el anfitrión), UI `components/online/DmTableDrawer.jsx`, `DmRequests.jsx`; en `TavernApp` `humanDm` apaga a Duncan (`handleSendAction`) |
 | Préstamo de claves Gemini | `online/keyLending.js` (ECDH + AES-GCM cifrado al anfitrión, solo en memoria), `utils/sceneKeys.js`, UI `components/online/KeyLendingPanel.jsx` |
 | Chat | Chat de jugadores en `online/room.js` + `components/online/RoomPanel.jsx` / `GuestTable.jsx`; narración en `components/game/StoryStream.jsx` |
 | UI online | `components/online/` (`GuestTable.jsx` = pantalla del invitado, `HostRoomDrawer.jsx`, `JoinRoomModal.jsx`) |
@@ -110,6 +111,10 @@ Los números de línea son orientativos: confírmalos con grep.
 - **Misiones:** recompensas fijadas al abrirlas con topes por nivel (`quests.js`); fallidas o
   abandonadas no pagan; el jugador solo puede abandonarlas.
 - **Party de 1 a 4** (`MAX_PARTY`); descanso largo = una habitación por miembro.
+- **DM humano:** el anfitrión elige al abrir la sala «Duncan» o «DM humano». Con DM no tiene
+  personaje (el protocolo le niega `claim`/`act`/…), Duncan no se llama, no hay votaciones y todos
+  empiezan juntos. Los jugadores piden viajar (`travelRequest`) y el DM acepta o rechaza. Si el DM
+  se desconecta, la partida queda en pausa.
 - **Cuenta opcional:** sin iniciar sesión todo funciona igual (navegador + JSON). Con sesión,
   el jugador sube a la nube las partidas que quiera; las ya subidas se actualizan solas
   (`autoSync.js`) solo si la copia de la nube sigue siendo la última que sincronizó ese

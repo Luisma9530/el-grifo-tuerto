@@ -8,6 +8,7 @@ import { normalizeShops } from './shops';
 import { normalizeConditions } from './conditions';
 import { normalizeSnapshots } from './combatSnapshots';
 import { normalizeQuests } from './quests';
+import { normalizeDmTable } from './dmTable';
 import { initFog } from './mapFog';
 
 import { CAMPAIGNS_STORAGE_KEY, getActiveCampaignId, setActiveCampaignId } from './campaignIndex';
@@ -98,7 +99,9 @@ export function migrateCampaign(campaign) {
     ...(encounters ? { encounters } : {}),
     shops: normalizeShops(campaign.shops),
     combatSnapshots: normalizeSnapshots(campaign.combatSnapshots),
-    quests: normalizeQuests(campaign.quests)
+    quests: normalizeQuests(campaign.quests),
+    // A human DM's table (see dmTable.js): older campaigns have none
+    dmTable: normalizeDmTable(campaign.dmTable)
   };
 }
 
