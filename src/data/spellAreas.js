@@ -25,6 +25,7 @@
 // default (DEFAULT_SPELL_RANGE_M, longer than the board); touch spells are in
 // spellConditions.js (TOUCH_SPELLS).
 // IGNORES_COVER: spells whose target gets no benefit from half or three-quarters cover.
+// TOUCH_HEALS: healing spells of range touch (the caster has to be next to the ally).
 
 export const SPELL_AREAS = {
   acidSplash: { shape: 'sphere', size: 1.5, range: 18 },
@@ -65,6 +66,8 @@ export const SPELL_AREAS = {
 export const DEFAULT_SPELL_RANGE_M = 18;
 export const SPELL_RANGES = { poisonSpray: 9 };
 export const IGNORES_COVER = ['sacredFlame'];
+/** Healing spells with a range of touch: on the board the caster must stand next to the ally. */
+export const TOUCH_HEALS = ['cureWounds', 'regenerate'];
 
 /** Names of the shapes, for the player. */
 export const SHAPE_NAMES = { sphere: 'esfera', cube: 'cubo', cone: 'cono', line: 'línea', emanation: 'emanación' };

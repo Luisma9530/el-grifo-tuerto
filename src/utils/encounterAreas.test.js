@@ -108,6 +108,62 @@ describe('area spells on the board', () => {
   });
 });
 
+describe('lasting zones: entering them, once per turn', () => {
+  // A Moonbeam of an enemy caster across the hero's way (DC 30: the save always fails)
+  const zone = { id: 'z1', spellId: 'moonbeam', name: 'Rayo de Luna', casterUid: 'bandit-1', side: 'enemy', cells: [[5, 6], [5, 7]],
+    follows: false, save: 'con', dc: 30, damage: '2d10', type: 'radiante', half: true, onFail: [], spares: null, token: null, untilRound: 10 };
+  const zoneLines = enc => enc.log.filter(e => e.text.includes('Rayo de Luna') && e.text.startsWith('🌀 Brega'));
+
+  it('walking into a zone makes the save (and takes the damage) right then', () => {
+    const hero = fighter('Brega', 'a', { hp: 80, maxHp: 80 });
+    const enc = { ...onBoard([{ monster: m('bandit') }], [hero], { a: [5, 9], 'bandit-1': [0, 0] }, { turn: 'a' }), zones: [zone] };
+    const res = playerAction(enc, [hero], { type: 'move', to: { x: 5, y: 4 } }, dice(5));
+    expect(res.ok).toBe(true);
+    const lines = zoneLines(res.encounter);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].text).toContain('Brega entra en Rayo de Luna');
+    expect(res.heroes[0].hp).toBe(70);
+  });
+
+  it('entering and then ending the turn inside hurts only once that turn', () => {
+    const hero = fighter('Brega', 'a', { hp: 80, maxHp: 80 });
+    const enc = { ...onBoard([{ monster: m('bandit') }], [hero], { a: [5, 9], 'bandit-1': [0, 0] }, { turn: 'a' }), zones: [zone] };
+    const moved = playerAction(enc, [hero], { type: 'move', to: { x: 5, y: 7 } }, dice(5));
+    const ended = playerAction(moved.encounter, moved.heroes, { type: 'endTurn' }, dice(5));
+    const thisRound = zoneLines(ended.encounter).filter(e => e.round === 1);
+    expect(thisRound).toHaveLength(1);
+    expect(thisRound[0].text).toContain('entra en');
+  });
+});
+
+describe('healing of touch on the board', () => {
+  it('Cure Wounds on an ally needs to be next to them; Healing Word does not', () => {
+    const healer = wizard('w', ['cureWounds', 'healingWord']);
+    const hurt = fighter('Brega', 'a', { hp: 5, maxHp: 60 });
+    const far = onBoard([{ monster: m('bandit') }], [healer, hurt], { w: [2, 11], a: [8, 11], 'bandit-1': [0, 0] }, { turn: 'w' });
+    const no = playerAction(far, [healer, hurt], { type: 'spell', spellId: 'cureWounds', targetUid: 'a' }, dice(4));
+    expect(no.ok).toBe(false);
+    expect(no.error).toContain('a su lado');
+    const word = playerAction(far, [healer, hurt], { type: 'spell', spellId: 'healingWord', targetUid: 'a' }, dice(4));
+    expect(word.ok).toBe(true);
+    const near = onBoard([{ monster: m('bandit') }], [healer, hurt], { w: [7, 11], a: [8, 11], 'bandit-1': [0, 0] }, { turn: 'w' });
+    const yes = playerAction(near, [healer, hurt], { type: 'spell', spellId: 'cureWounds', targetUid: 'a' }, dice(4));
+    expect(yes.ok).toBe(true);
+    expect(yes.heroes.find(h => h.id === 'a').hp).toBeGreaterThan(5);
+  });
+
+  it('the simulator AI walks next to a fallen ally before Cure Wounds', () => {
+    const healer = { ...wizard('w', ['cureWounds']), inventory: [] };
+    const fallen = fighter('Brega', 'a', { hp: 0, maxHp: 60, inventory: [] });
+    const enc = onBoard([{ monster: m('bandit') }], [healer, fallen], { w: [2, 11], a: [6, 11], 'bandit-1': [0, 0] }, { turn: 'w' });
+    const started = playerAction(enc, [healer, fallen], { type: 'move', to: { x: 2, y: 10 } }, dice(4));
+    const action = autoAction(started.encounter, started.heroes[0], { allies: started.heroes });
+    expect(action.spellId).toBe('cureWounds');
+    expect(action.moveTo).toBeDefined();
+    expect(Math.max(Math.abs(action.moveTo.x - 6), Math.abs(action.moveTo.y - 11))).toBe(1);
+  });
+});
+
 describe('cover, difficult terrain and big creatures in a fight', () => {
   it('a rock in the way gives the target cover: +2 or +5 to its AC, in the log', () => {
     const mage = wizard('w', ['fireBolt']);

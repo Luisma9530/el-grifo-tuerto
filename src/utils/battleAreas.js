@@ -20,7 +20,9 @@
 // from the point of origin (the centre for a sphere or a cube on a point, the
 // caster otherwise) are left out: the area doesn't go round walls.
 //
-// A lasting zone (`persist`, encounter.zones):
+// A lasting zone (`persist`, encounter.zones) hurts a creature that enters it
+// for the first time on a turn or ends its turn there, once per turn at most
+// (encounter.js keeps who it already hurt in `encounter.zoneHits`):
 //   { id, spellId, name, casterUid, side: 'hero'|'enemy', cells: [[x, y]], follows: boolean,
 //     save, dc, damage: '3d8', type, half, onFail: specs, spares: 'allies'|null, token, untilRound }
 //   follows: the zone moves with the caster (an emanation); cells are then worked out each time.
@@ -227,9 +229,13 @@ export function zoneCells(map, zone) {
   return (zone.cells || []).map(([x, y]) => ({ x, y }));
 }
 
-/** Zones that catch the creature `uid` where it stands (its side spared when the zone says so). */
-export function zonesOn(map, zones, uid) {
-  const at = positionOf(map, uid);
+/**
+ * Zones that catch the creature `uid` where it stands, or at `spot` ({ x, y, size? },
+ * where it is stepping); its side is spared when the zone says so.
+ */
+export function zonesOn(map, zones, uid, spot = null) {
+  const at = spot || positionOf(map, uid);
+  if (!map?.tokens?.[uid]) return [];
   if (!at) return [];
   const mine = new Set(footprint(at).map(cellKey));
   const side = map.tokens[uid].side;

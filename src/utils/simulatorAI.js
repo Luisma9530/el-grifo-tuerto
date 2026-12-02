@@ -31,7 +31,7 @@
 //    (AI_TUNING.provokeShare of that enemy's round); the action then carries
 //    `moveTo` and autoFight walks there first. With nothing in reach it walks
 //    (or runs) towards the nearest enemy; a potion for a fallen ally needs to
-//    stand next to them.
+//    stand next to them, and so does a healing spell of touch (Cure Wounds).
 //  - Phase 2 of the map: obstacles give cover (counted in the AC or the save),
 //    single-target spells have their range (touch, 9 m...), and a spell with an
 //    area is aimed (battleAreas.bestAreaAim) from where the hero stands where it
@@ -46,7 +46,7 @@ import {
 } from './encounter';
 import { attackGeometry, optionRange, positionOf, moveToken, distanceField, distance, coverBonus } from './battlemap';
 import { bestAreaAim } from './battleAreas';
-import { IGNORES_COVER } from '../data/spellAreas';
+import { IGNORES_COVER, TOUCH_HEALS } from '../data/spellAreas';
 import { attackOptions, attacksPerAction, sneakAttackDice } from './combat';
 import { spellRows, slotTable, parseDice, cantripDiceMultiplier } from './spellcasting';
 import { attackModifiers, saveModifiers, d20Mode, conditionsOf, hasCondition } from './conditions';
@@ -526,10 +526,18 @@ export function autoAction(encounter, hero, { healBelow = 0.35, allies = [], use
   const heal = useSlots ? healSpell(hero) : null;
   if (heal) {
     // A fallen ally first; then whoever is lowest under the threshold, unless the fight is about to end
-    if (fallen) return tag({ type: 'spell', spellId: heal.id, targetUid: heroUid(fallen) }, 'revive');
+    // A healing spell of touch on an ally: from the next square (it walks there first)
+    const healOn = ally => {
+      if (heroUid(ally) === heroUid(hero) || !TOUCH_HEALS.includes(heal.id)) return { type: 'spell', spellId: heal.id, targetUid: heroUid(ally) };
+      const reach = potionReach(encounter, hero, ally, party);
+      return reach ? { type: 'spell', spellId: heal.id, targetUid: heroUid(ally), ...(reach.moveTo ? { moveTo: reach.moveTo } : {}) } : null;
+    };
+    const revive = fallen ? healOn(fallen) : null;
+    if (revive) return tag(revive, 'revive');
     const hurt = party.filter(h => h.hp > 0 && hpShare(h) < healBelow).sort((a, b) => hpShare(a) - hpShare(b))[0];
     const finishing = offense && state.enemies.length === 1 && offense.onHit >= offense.target.hp && offense.pHit >= 0.6;
-    if (hurt && !finishing) return tag({ type: 'spell', spellId: heal.id, targetUid: heroUid(hurt) }, 'heal');
+    const mend = hurt && !finishing ? healOn(hurt) : null;
+    if (mend) return tag(mend, 'heal');
   }
   if (!offense) return approachMove(encounter, hero, state) || { type: 'dodge' };
   return tag(offense.action, offense.kind === 'control' ? 'control' : 'damage');

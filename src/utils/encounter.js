@@ -54,7 +54,8 @@
 // target); a spell with an area (battleAreas.js) is aimed at a square
 // (`action.area`, or the target's square) and catches every creature inside,
 // allies included; a lasting one leaves a zone (`encounter.zones`) that hurts
-// whoever ends a turn in it while the caster concentrates (an enemy's lasts
+// whoever enters it for the first time on a turn or ends a turn in it (once per
+// turn per creature, `encounter.zoneHits`) while the caster concentrates (an enemy's lasts
 // 10 rounds or until it falls). A hero on an edge square can leave the board
 // ({ type: 'leave' }, opportunity attacks as usual): they are out of the fight
 // (`encounter.escaped`), and when nobody else is left standing it ends as a flight.
@@ -81,7 +82,7 @@ import {
   TERRAINS, SQUARE_M, squaresForSize, coverBetween, coverBonus, COVER, onEdge, pathCost
 } from './battlemap';
 import { spellArea, areaCells, creaturesInArea, describeArea, zonesOn, dangerCells } from './battleAreas';
-import { SPELL_RANGES, DEFAULT_SPELL_RANGE_M, IGNORES_COVER } from '../data/spellAreas';
+import { SPELL_RANGES, DEFAULT_SPELL_RANGE_M, IGNORES_COVER, TOUCH_HEALS } from '../data/spellAreas';
 
 const mod = score => Math.floor(((Number(score) || 10) - 10) / 2);
 /** "14+3" or "7−2" */
@@ -705,6 +706,12 @@ function walkPath(encounter, heroes, uid, path, threats, rollDie) {
       next = { ...next, map: moveToken(next.map, uid, path[i]) };
       ({ encounter: next, heroes: hs } = opportunityAttack(next, hs, t.uid, uid, rollDie));
       if (!stillMoving(next, hs, uid) || next.status !== 'active') return { encounter: next, heroes: hs, walked: i };
+    }
+    // Stepping into a lasting zone: its save, once per turn
+    if ((next.zones || []).length && zonesEntered(next, uid, path[i], path[i + 1]).length) {
+      next = { ...next, map: moveToken(next.map, uid, path[i + 1]) };
+      ({ encounter: next, heroes: hs } = zoneEnter(next, hs, uid, path[i], path[i + 1], rollDie));
+      if (!stillMoving(next, hs, uid) || next.status !== 'active') return { encounter: next, heroes: hs, walked: i + 1 };
     }
     at = i + 1;
   }
@@ -1418,6 +1425,11 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
   } else if (action.type === 'spell') {
     const effects = spellConditions(action.spellId);
     if (!geo.ok) return { ok: false, error: geo.error };
+    // A healing spell of touch on an ally: next to them on the board
+    if (next.map && ally && heroUid(ally) !== uid && TOUCH_HEALS.includes(action.spellId)
+      && distance(positionOf(next.map, uid), positionOf(next.map, heroUid(ally))) > 1) {
+      return { ok: false, error: `Este conjuro se lanza tocando: para curar a ${ally.name} tienes que estar a su lado. Acércate primero.` };
+    }
     const ac = target ? target.ac + coverBonus(geo.cover) : 0;
     const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid, position });
     if (!result.ok) return result;
@@ -1660,7 +1672,7 @@ function resolveArea(encounter, heroes, o) {
 }
 
 /** A new lasting zone (see battleAreas.js) for a spell that persists. */
-function addZone(encounter, { spell, area, casterUid, side, cells, dc, damage, onFail, token }) {
+function addZone(encounter, { spell, area, casterUid, side, cells, dc, damage, onFail, token, caught = [] }) {
   const zone = {
     id: `zone-${encounter.round}-${encounter.log.length}`,
     spellId: spell.id,
@@ -1679,7 +1691,8 @@ function addZone(encounter, { spell, area, casterUid, side, cells, dc, damage, o
     token: token || null,
     untilRound: encounter.round + 10
   };
-  return pushLog({ ...encounter, zones: [...(encounter.zones || []), zone] }, 'info',
+  // The ones caught when it was cast already made their save this turn
+  return pushLog(markZoneHits({ ...encounter, zones: [...(encounter.zones || []), zone] }, zone.id, caught), 'info',
     `🌀 ${spell.name} se queda en el tablero: quien termine su turno dentro tendrá que volver a salvarse${side === 'hero' && token ? ' mientras dure la concentración' : ''}.`);
 }
 
@@ -1694,7 +1707,8 @@ function expireZones(encounter, heroes) {
   };
   const gone = zones.filter(z => !alive(z));
   if (!gone.length) return encounter;
-  let next = { ...encounter, zones: zones.filter(alive) };
+  const kept = zones.filter(alive);
+  let next = { ...encounter, zones: kept, zoneHits: Object.fromEntries(Object.entries(encounter.zoneHits || {}).filter(([id]) => kept.some(z => z.id === id))) };
   gone.forEach(z => { next = pushLog(next, 'conditionEnd', `🌀 ${z.name} se disipa.`); });
   return next;
 }
@@ -1704,18 +1718,48 @@ function zoneTurnEnd(encounter, heroes, uid, rollDie) {
   let next = expireZones(encounter, heroes);
   let hs = heroes;
   if (!next.map || !(next.zones || []).length) return { encounter: next, heroes: hs };
-  for (const zone of zonesOn(next.map, next.zones, uid)) {
-    const creature = creatureOf(next, hs, uid);
-    if (!creature || (isHeroUid(hs, uid) ? isDown(creature) : creature.status !== 'active')) break;
-    const roll = zone.damage ? rollNotation(zone.damage, rollDie) : null;
-    next = pushLog(next, 'info', `🌀 ${creature.name} termina su turno dentro de ${zone.name}.`, { uid });
-    ({ encounter: next, heroes: hs } = resolveArea(next, hs, {
-      casterUid: zone.casterUid, uids: [uid], origin: positionOf(next.map, uid), save: zone.save, dc: zone.dc,
-      damage: roll ? { total: Math.max(0, roll.total), type: zone.type } : null, half: zone.half, onFail: zone.onFail,
-      concentration: zone.token, rollDie
-    }));
+  for (const zone of zonesOn(next.map, next.zones, uid).filter(z => !zoneHitNow(next, z.id, uid))) {
+    ({ encounter: next, heroes: hs } = zoneStrike(next, hs, zone, uid, 'termina su turno dentro de', rollDie));
   }
   return { encounter: next, heroes: hs };
+}
+
+/** The turn a zone hit is counted in (once per turn per creature). */
+const zoneTurnKey = encounter => `${encounter.round}:${encounter.turn}`;
+const zoneHitNow = (encounter, zoneId, uid) => encounter.zoneHits?.[zoneId]?.[uid] === zoneTurnKey(encounter);
+const markZoneHits = (encounter, zoneId, uids) => ({
+  ...encounter,
+  zoneHits: { ...(encounter.zoneHits || {}), [zoneId]: { ...(encounter.zoneHits?.[zoneId] || {}), ...Object.fromEntries(uids.map(u => [u, zoneTurnKey(encounter)])) } }
+});
+
+/** Zones a creature steps into going from `from` to `to` (not already hit by them this turn). */
+function zonesEntered(encounter, uid, from, to) {
+  const map = encounter.map;
+  const before = new Set(zonesOn(map, encounter.zones, uid, from).map(z => z.id));
+  return zonesOn(map, encounter.zones, uid, to).filter(z => !before.has(z.id) && !zoneHitNow(encounter, z.id, uid));
+}
+
+/** A creature (already standing on `to`) steps into zones. */
+function zoneEnter(encounter, heroes, uid, from, to, rollDie) {
+  let next = encounter;
+  let hs = heroes;
+  for (const zone of zonesEntered(next, uid, from, to)) {
+    ({ encounter: next, heroes: hs } = zoneStrike(next, hs, zone, uid, 'entra en', rollDie));
+  }
+  return { encounter: next, heroes: hs };
+}
+
+/** One zone hurts one creature (its save, damage, conditions) and remembers it for this turn. */
+function zoneStrike(encounter, heroes, zone, uid, how, rollDie) {
+  const creature = creatureOf(encounter, heroes, uid);
+  if (!creature || (isHeroUid(heroes, uid) ? isDown(creature) : creature.status !== 'active')) return { encounter, heroes };
+  const roll = zone.damage ? rollNotation(zone.damage, rollDie) : null;
+  const next = pushLog(markZoneHits(encounter, zone.id, [uid]), 'info', `🌀 ${creature.name} ${how} ${zone.name}.`, { uid });
+  return resolveArea(next, heroes, {
+    casterUid: zone.casterUid, uids: [uid], origin: positionOf(next.map, uid), save: zone.save, dc: zone.dc,
+    damage: roll ? { total: Math.max(0, roll.total), type: zone.type } : null, half: zone.half, onFail: zone.onFail,
+    concentration: zone.token, rollDie
+  });
 }
 
 /**
@@ -1771,7 +1815,7 @@ function heroAreaSpell(encounter, heroes, uid, action, target, rollDie) {
     ignoresCover: IGNORES_COVER.includes(spell.id), concentration: token, rollDie
   }));
   if (area.persist && next.status === 'active') {
-    next = addZone(next, { spell, area, casterUid: uid, side: 'hero', cells: placed.cells, dc: cast.saveDC, damage: notationOf(cast.damage), onFail, token });
+    next = addZone(next, { spell, area, casterUid: uid, side: 'hero', cells: placed.cells, dc: cast.saveDC, damage: notationOf(cast.damage), onFail, token, caught });
   }
   if (effects?.self) {
     let self;
@@ -2046,7 +2090,7 @@ function enemySpell(encounter, enemy, spell, dc, heroes, targetUids, rollDie, ai
       damage: damage ? { total: damage.total, type: spell.type } : null, half: spell.half, onFail, rollDie
     }));
     if (area.persist && next.status === 'active' && next.enemies.some(e => e.uid === enemy.uid && e.status === 'active')) {
-      next = addZone(next, { spell, area, casterUid: enemy.uid, side: 'enemy', cells: placed.cells, dc, damage: spell.damage || null, onFail, token: null });
+      next = addZone(next, { spell, area, casterUid: enemy.uid, side: 'enemy', cells: placed.cells, dc, damage: spell.damage || null, onFail, token: null, caught });
     }
     return { encounter: next, heroes: hs };
   }

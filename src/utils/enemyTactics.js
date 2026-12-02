@@ -34,8 +34,8 @@
 //   - Targets (scoreTargets with `geo`): bestial minds go for the hero closest on
 //     the board; melee creatures prefer a hero they can reach this turn (and the
 //     nearer the better); ranged ones mind the distance a little.
-//   - Phase 2: it never ends its move in a lasting zone that would hurt it if
-//     another square does (`danger`), a shooter looks for a square where
+//   - Phase 2: it avoids ending its move in, or walking through, a lasting zone
+//     that would hurt it when another way does (`danger`), a shooter looks for a square where
 //     obstacles give it cover from its target (and never one where the target
 //     has total cover), and big creatures and difficult terrain are handled by
 //     movementOptions (battlemap.js).
@@ -317,7 +317,9 @@ export function planEnemyMove(map, { uid, targetUid, want, speed, reach = 1, sho
   const result = (o, reason, extra = {}) => (o.steps ? { path: o.path, to: o.cell, targetUid, reason, dash: false, shoot: false, provokes: o.provokes, ...extra } : { ...stay, ...extra });
   const heroes = Object.entries(map.tokens).filter(([u, t]) => t.side !== map.tokens[uid]?.side && canAct(u)).map(([, t]) => t);
   const flanks = cell => Boolean(flankingAlly(map, uid, targetUid, canAct, cell));
-  const risky = cell => (danger && danger.size && footprint(cell).some(c => danger.has(cellKey(c))) ? DANGER_COST : 0);
+  const inDanger = cell => footprint(cell).some(c => danger.has(cellKey(c)));
+  // Ending in a zone hurts; walking through one hurts too (it enters it), a little less to weigh
+  const risky = o => (!danger || !danger.size ? 0 : inDanger(o.cell) ? DANGER_COST : (o.path || []).slice(1).some(inDanger) ? DANGER_COST * 0.7 : 0);
 
   if (want === 'keepAway' && shot) {
     const scoreOf = o => {
@@ -330,7 +332,7 @@ export function planEnemyMove(map, { uid, targetUid, want, speed, reach = 1, sho
       const nearest = Math.min(...heroes.map(h => distance(o.cell, h)));
       return (nearest <= 1 ? -60 : 0) + (d <= shot.normal ? 30 : 0) - PROVOKE_COST * o.provokes.length
         + 2 * Math.min(4, nearest - 1) + (o.steps === 0 ? 3 : 0) - 0.2 * o.steps
-        + (OWN_COVER[mine] || 0) - (TARGET_COVER[theirs] || 0) - risky(o.cell);
+        + (OWN_COVER[mine] || 0) - (TARGET_COVER[theirs] || 0) - risky(o);
     };
     const best = options.map(o => ({ o, s: scoreOf(o) })).sort((a, b) => b.s - a.s)[0];
     if (best && best.s > -Infinity) {
@@ -344,7 +346,7 @@ export function planEnemyMove(map, { uid, targetUid, want, speed, reach = 1, sho
   // Approach: a square from which it reaches the target
   const inReach = options.filter(o => distance(o.cell, target) <= reach);
   if (inReach.length) {
-    const scoreOf = o => -PROVOKE_COST * o.provokes.length + (flanks(o.cell) ? FLANK_BONUS : 0) - 0.5 * o.steps + (o.steps === 0 ? 2 : 0) - risky(o.cell);
+    const scoreOf = o => -PROVOKE_COST * o.provokes.length + (flanks(o.cell) ? FLANK_BONUS : 0) - 0.5 * o.steps + (o.steps === 0 ? 2 : 0) - risky(o);
     const best = inReach.map(o => ({ o, s: scoreOf(o) })).sort((a, b) => b.s - a.s)[0].o;
     return result(best, flanks(best.cell) && best.steps ? 'flank' : 'approach');
   }
