@@ -116,3 +116,23 @@ export function dmMapView(world) {
   delete rest.knownBy;
   return rest;
 }
+
+/**
+ * A new campaign directed by a human DM: nobody in the party yet (the players create
+ * their characters when they come into the room), Duncan off from the start.
+ * @returns the fields for createNewCampaign (campaignStorage.js)
+ */
+export function dmCampaignStart(world, { title = '' } = {}) {
+  return {
+    world,
+    party: { members: [], activeId: null, gold: 0, acquaintances: [] },
+    dmTable: { ...normalizeDmTable(null), enabled: true },
+    title: String(title || '').trim() || `${world?.name || 'Nueva aventura'} — con DM humano`,
+    messages: [{
+      sender: 'system',
+      text: `🎭 Mesa con DM humano en ${world?.name || 'este mundo'}. Abre la sala online y comparte el código: cada jugador crea su personaje al entrar.`,
+      timestamp: 'Inicio de campaña'
+    }],
+    suggestedActions: []
+  };
+}

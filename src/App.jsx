@@ -38,6 +38,7 @@ const JoinRoomModal = lazy(() => import('./components/online/JoinRoomModal'));
 // Only needed when starting a new campaign: kept out of the initial bundle
 const CharacterWizard = lazy(() => import('./components/wizard/CharacterWizard'));
 const PartySetup = lazy(() => import('./components/wizard/PartySetup'));
+const DirectorChoice = lazy(() => import('./components/wizard/DirectorChoice'));
 // The combat simulator is loaded only when opened
 const CombatSimulator = lazy(() => import('./components/simulator/CombatSimulator'));
 // A player's table in someone else's online room
@@ -101,11 +102,43 @@ export default function App() {
     setWorldSavesTarget(world);
   };
 
-  // Every new campaign starts by creating its hero
+  // Every new campaign starts by choosing who directs it (Duncan or a human DM), then its heroes
   const handleStartNewInWorld = (world, title = '') => {
     setWorldSavesTarget(null);
     setIsCampaignsOpen(false);
-    setPendingCampaign({ world, title, members: [], wizard: true });
+    setPendingCampaign({ world, title, members: [], wizard: false, director: true });
+  };
+
+  // A human DM: no character at all; the campaign starts empty and the DM opens the room
+  // (the players create their characters when they come in, see utils/dmTable.js)
+  const handleDirectorChosen = async director => {
+    if (director !== 'dm') {
+      setPendingCampaign(prev => ({ ...prev, director: false, wizard: true }));
+      return;
+    }
+    if (startingRef.current) return;
+    startingRef.current = true;
+    const { world, title } = pendingCampaign;
+    let tools;
+    try {
+      tools = await Promise.all([import('./utils/campaignStorage'), import('./utils/dmTable')]);
+    } catch {
+      startingRef.current = false;
+      window.alert('No se pudo cargar la partida. Comprueba la conexión e inténtalo de nuevo.');
+      return;
+    }
+    startingRef.current = false;
+    const [{ createNewCampaign }, { dmCampaignStart }] = tools;
+    const newCamp = createNewCampaign(dmCampaignStart(world, { title }));
+    setPendingCampaign(null);
+    if (!newCamp) {
+      window.alert('No se pudo guardar la campaña: el almacenamiento del navegador está lleno. Exporta o borra partidas antiguas en el Grimorio.');
+      return;
+    }
+    setActiveWorld(newCamp.world);
+    setActiveCampaign(newCamp);
+    refreshCampaignsCount();
+    setCurrentView('app');
   };
 
   const handleCreateCustomWorld = (customWorld) => {
@@ -391,7 +424,14 @@ export default function App() {
 
       {pendingCampaign && (
         <Suspense fallback={null}>
-          {pendingCampaign.wizard ? (
+          {pendingCampaign.director ? (
+            <DirectorChoice
+              world={pendingCampaign.world}
+              onChoose={handleDirectorChosen}
+              onCancel={() => setPendingCampaign(null)}
+              dmUnavailable={onlineConfig().kind ? null : 'Las salas online no están configuradas en este sitio: hace falta Supabase para jugar con DM humano.'}
+            />
+          ) : pendingCampaign.wizard ? (
             <CharacterWizard
               world={pendingCampaign.world}
               onComplete={handleHeroCreated}

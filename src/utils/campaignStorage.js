@@ -100,7 +100,8 @@ export function migrateCampaign(campaign) {
     ...campaign,
     ...(world ? { world } : {}),
     party: renamed,
-    character: memberSheet(renamed, renamed.members[0].id),
+    // (a campaign with a human DM may still have nobody: see dmTable.js)
+    character: renamed.members[0] ? memberSheet(renamed, renamed.members[0].id) : null,
     encounter,
     ...(encounters ? { encounters } : {}),
     shops: normalizeShops(campaign.shops),
@@ -206,7 +207,7 @@ export function storeCampaignRecord(record) {
  * Create a new brand-new campaign initialized with world & character
  */
 // `messages` / `suggestedActions`: an opening of its own (a campaign that starts apart, see origins.js)
-export function createNewCampaign({ world, character = null, party = null, title, messages = null, suggestedActions = null }) {
+export function createNewCampaign({ world, character = null, party = null, title, messages = null, suggestedActions = null, dmTable = null }) {
   const initialMessages = messages?.length ? messages : [
     {
       sender: 'duncan',
@@ -228,7 +229,8 @@ export function createNewCampaign({ world, character = null, party = null, title
     world: JSON.parse(JSON.stringify(world)),
     ...(party ? { party: JSON.parse(JSON.stringify(party)) } : { character: JSON.parse(JSON.stringify(character)) }),
     messages: initialMessages,
-    suggestedActions: defaultActions,
+    suggestedActions: suggestedActions && dmTable ? suggestedActions : defaultActions,
+    ...(dmTable ? { dmTable } : {}),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };

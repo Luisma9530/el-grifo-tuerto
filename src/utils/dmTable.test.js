@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-  normalizeDmTable, isHumanDm, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds,
+  normalizeDmTable, isHumanDm, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds, dmCampaignStart,
   MAX_DM_NOTES, MAX_WHISPER
 } from './dmTable';
-import { migrateCampaign } from './campaignStorage';
+import { migrateCampaign, createNewCampaign, getCampaignById } from './campaignStorage';
+import { normalizeParty, activeSheet } from './party';
 import { createParty } from './party';
 
 const dice = (...values) => {
@@ -78,5 +79,40 @@ describe('a human DM\'s table', () => {
     const world = { mapNodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], knownNodeIds: ['a'] };
     expect(undiscoveredIds(world)).toEqual(['b', 'c']);
     expect(undiscoveredIds({ mapNodes: [{ id: 'a' }] })).toEqual([]);
+  });
+});
+
+describe('a new campaign directed by a human DM', () => {
+  const world = { id: 'w', name: 'Oakhaven', initialStory: 'Hola', mapNodes: [{ id: 'tavern', name: 'Taberna', status: 'current' }, { id: 'mill', name: 'Molino', status: 'discovered' }] };
+
+  it('starts with nobody, Duncan off and no suggestions', () => {
+    const start = dmCampaignStart(world);
+    expect(start.party.members).toEqual([]);
+    expect(start.dmTable.enabled).toBe(true);
+    expect(start.title).toBe('Oakhaven — con DM humano');
+    expect(start.messages).toHaveLength(1);
+    expect(start.messages[0].sender).toBe('system');
+    expect(start.suggestedActions).toEqual([]);
+    expect(dmCampaignStart(world, { title: ' Mi mesa ' }).title).toBe('Mi mesa');
+  });
+
+  it('an empty party is kept only for a human DM campaign', () => {
+    expect(normalizeParty({ dmTable: { enabled: true }, party: { members: [], gold: 0 } })).toMatchObject({ members: [], activeId: null });
+    expect(normalizeParty({ party: { members: [], gold: 0 } })).toBeNull();
+    expect(activeSheet(normalizeParty({ dmTable: { enabled: true }, party: { members: [] } }))).toBeNull();
+  });
+
+  it('is saved, loaded and migrated without any character', () => {
+    localStorage.clear();
+    const saved = createNewCampaign(dmCampaignStart(world));
+    expect(saved).toBeTruthy();
+    const back = migrateCampaign(getCampaignById(saved.id));
+    expect(back.party.members).toEqual([]);
+    expect(back.character).toBeNull();
+    expect(back.dmTable.enabled).toBe(true);
+    expect(back.suggestedActions).toEqual([]);
+    expect(back.messages[0].text).toContain('DM humano');
+    expect(back.world.knownNodeIds).toBeDefined();
+    localStorage.clear();
   });
 });

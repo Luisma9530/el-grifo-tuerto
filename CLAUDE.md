@@ -113,7 +113,9 @@ Los números de línea son orientativos: confírmalos con grep.
 - **Misiones:** recompensas fijadas al abrirlas con topes por nivel (`quests.js`); fallidas o
   abandonadas no pagan; el jugador solo puede abandonarlas.
 - **Party de 1 a 4** (`MAX_PARTY`); descanso largo = una habitación por miembro.
-- **DM humano:** el anfitrión elige al abrir la sala «Duncan» o «DM humano». Con DM no tiene
+- **DM humano:** una partida nueva empieza eligiendo quién dirige (`wizard/DirectorChoice.jsx`): con
+  DM humano no se crea ningún personaje (grupo vacío, `dmCampaignStart`) y se va a abrir la sala; los
+  personajes los crean los jugadores al entrar. En una campaña existente se elige al abrir la sala. Con DM no tiene
   personaje (el protocolo le niega `claim`/`act`/…), Duncan no se llama, no hay votaciones y todos
   empiezan juntos (un grupo separado se reúne donde elige el DM, `gatherParty`). Los jugadores piden
   viajar (`travelRequest`) y el DM acepta o rechaza. El personaje de un jugador desconectado espera,

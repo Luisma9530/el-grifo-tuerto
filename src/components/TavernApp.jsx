@@ -100,6 +100,9 @@ const loadBestiary = () => {
 // Creatures of the bestiary for checks and spells against one of them (no fight on the way)
 const loadCreatures = () => import('../utils/bestiary');
 
+// Who acts when the party is still empty (a human DM's new campaign): only for the screen
+const NOBODY = { id: '', name: 'Nadie aún', avatar: '🎭', hp: 0, maxHp: 0, ac: 0, level: 1, inventory: [], stats: {}, conditions: [] };
+
 const now = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const levelReadyLine = name => `✨ ¡${name} tiene experiencia suficiente para subir de nivel! Selecciónalo y pulsa «Subir de nivel» en su ficha.`;
 
@@ -183,7 +186,9 @@ export default function TavernApp({
     setWorld(w => revealOccupied(initFog(w, party), party));
   }, [party, worldState]);
   // The member who acts outside combat
-  const character = activeSheet(scene);
+  // (a campaign with a human DM may have nobody yet: the players create their characters
+  // in the room; the screen then shows the DM's table with an empty party)
+  const character = activeSheet(scene) || NOBODY;
   const setCharacter = update => updateMemberState(character.id, update);
 
   // The ambience can also be switched in Ajustes: read it from the player, this only re-renders
@@ -1533,7 +1538,11 @@ export default function TavernApp({
   roomRef.current = room;
   lentKeysRef.current = online.lentKeys;
   const lentTotal = Object.values(online.lentCounts || {}).reduce((a, b) => a + b, 0);
-  const [isRoomOpen, setIsRoomOpen] = useState(false);
+  // A human DM's new campaign (nobody yet, no room): straight to opening the room as DM
+  const [isRoomOpen, setIsRoomOpen] = useState(() => {
+    const camp = storedCampaign();
+    return Boolean(camp?.dmTable?.enabled && !camp?.party?.members?.length && !wasOnline(camp?.id));
+  });
   const [onlineNotice, setOnlineNotice] = useState(null);
   const [chatSeen, setChatSeen] = useState(0);
   const turnUid = inCombat ? currentHeroUid(encounter) : null;
@@ -2047,6 +2056,12 @@ export default function TavernApp({
         
         {/* Left Column: Party & Sheet (300px on desktop) */}
         <div className={`w-full ${encounter ? 'lg:w-60 xl:w-64' : 'lg:w-72 xl:w-80 2xl:w-88'} shrink-0 ${mobileTab === 'party' ? 'block' : 'hidden lg:block'}`}>
+          {heroes.length === 0 ? (
+            <div className="h-full p-5 bg-[#120f18] border-r border-amber-950/60 text-sm text-stone-300 space-y-2">
+              <p className="font-cinzel font-bold text-amber-200">Aún no hay personajes</p>
+              <p className="text-xs text-stone-400">Los crean los jugadores al entrar en la sala («Crear mi personaje»). Abre la sala desde «Online» y comparte el código o el enlace.</p>
+            </div>
+          ) : (
           <PartyPanel
             character={character}
             party={sceneHeroes}
@@ -2068,6 +2083,7 @@ export default function TavernApp({
             fight={encounter}
             atTavern={isAtTavern(world)}
           />
+          )}
         </div>
 
         {/* Center Column: Story Stream (Flexible width) */}
@@ -2197,6 +2213,7 @@ export default function TavernApp({
           onOpenRoom={openRoom}
           defaultMode={humanDm ? 'dm' : 'duncan'}
           gather={gatherOptions}
+          dmOnly={heroes.length === 0}
           me={room?.hostId}
           characters={heroes}
           link={room ? roomLink(room.code, onlineKind, undefined, online.print) : ''}
@@ -2237,7 +2254,7 @@ export default function TavernApp({
         onChange={setMobileTab}
         tabs={[
           { id: 'story', label: encounter ? 'Combate' : 'Crónica', icon: encounter ? Swords : ScrollText },
-          { id: 'party', label: sceneHeroes.length > 1 ? `Grupo (${sceneHeroes.length})` : `Ficha · ${character.hp} PG`, icon: Shield },
+          { id: 'party', label: sceneHeroes.length !== 1 ? `Grupo (${sceneHeroes.length})` : `Ficha · ${character.hp} PG`, icon: Shield },
           { id: 'map', label: 'Mapa', icon: MapIcon, badge: unseenQuestCount(quests) }
         ]}
       />

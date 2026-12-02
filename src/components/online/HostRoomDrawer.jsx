@@ -10,11 +10,13 @@ import RoomPanel from './RoomPanel';
  * defaultMode: 'duncan' | 'dm' (the campaign's)
  * gather: a party apart ({ nodes: [{ id, name }], defaultId }): with a human DM everyone plays
  *   together, so the DM chooses where they meet; null when the party is together
+ * dmOnly: the party is still empty (a human DM's new campaign): Duncan can't be chosen
  */
-export default function HostRoomDrawer({ isOpen, onClose, kind, online, defaultName = '', onOpenRoom, defaultMode = 'duncan', gather = null, ...panel }) {
+export default function HostRoomDrawer({ isOpen, onClose, kind, online, defaultName = '', onOpenRoom, defaultMode = 'duncan', gather = null, dmOnly = false, ...panel }) {
   useEscapeKey(isOpen, onClose);
   const [name, setName] = useState(defaultName);
-  const [mode, setMode] = useState(defaultMode);
+  const [picked, setMode] = useState(defaultMode);
+  const mode = dmOnly ? 'dm' : picked;
   const [gatherId, setGatherId] = useState(null);
   const meetAt = gather?.nodes.some(n => n.id === gatherId) ? gatherId : gather?.defaultId || gather?.nodes[0]?.id || null;
   if (!isOpen) return null;
@@ -41,7 +43,8 @@ export default function HostRoomDrawer({ isOpen, onClose, kind, online, defaultN
           </div>
         ) : (
           <form className="p-4 space-y-3 text-sm text-stone-300" onSubmit={e => { e.preventDefault(); onOpenRoom(name, mode, mode === 'dm' ? meetAt : null); }}>
-            <fieldset className="space-y-1.5">
+            {dmOnly && <p className="text-xs text-violet-200">🎭 Diriges tú esta partida: aún no hay personajes, los crearán los jugadores al entrar.</p>}
+            <fieldset className={`space-y-1.5 ${dmOnly ? 'hidden' : ''}`}>
               <legend className="text-xs text-stone-400 mb-1">¿Quién dirige la partida?</legend>
               {[
                 { id: 'duncan', label: '🧔‍♂️ Duncan (la IA)', hint: 'Tú también juegas con tu personaje y Duncan narra para todos.' },

@@ -29,6 +29,9 @@ import { zonesFor, suggestZone, fitLabel } from '../../utils/origins';
 // The creation wizard: only loaded if this player creates a character
 const CharacterWizard = lazy(() => import('../wizard/CharacterWizard'));
 
+// Who is shown while the party is still empty (only for the screen)
+const NOBODY = { id: '', name: 'Nadie aún', avatar: '🎭', hp: 0, maxHp: 0, ac: 0, level: 1, inventory: [], stats: {}, conditions: [] };
+
 const HOST_ONLY = 'Esto lo decide el anfitrión (descansos, tiendas, viajes, compañeros y repartir objetos se hacen en su pantalla). Si el grupo está separado, cada uno viaja con el suyo desde el mapa.';
 const DM_ONLY = 'Esto lo decide el DM (descansos, tiendas, compañeros y repartir objetos). Para viajar, pulsa un lugar del mapa y el DM decidirá.';
 
@@ -71,7 +74,8 @@ export default function GuestTable({ code, name, kind, onLeave }) {
   const shared = view.room || null;
   const heroes = useMemo(() => (view.party ? memberSheets(view.party) : []), [view.party]);
   const mine = shared ? heroes.filter(h => canControl(shared, playerId, h.id)) : [];
-  const character = heroes.find(h => h.id === selectedId) || mine[0] || heroes[0] || null;
+  // (a human DM's new campaign may have nobody yet: this player creates the first character)
+  const character = heroes.find(h => h.id === selectedId) || mine[0] || heroes[0] || (view.party ? NOBODY : null);
   const meta = view.meta || {};
   // With the party apart each group is a system of its own: its fight, its Duncan
   const lane = view.party && character ? sceneIdOf(view.party, character.id) || '' : '';
@@ -229,6 +233,12 @@ export default function GuestTable({ code, name, kind, onLeave }) {
 
       <div className="flex-1 flex overflow-hidden relative">
         <div className={`w-full ${encounter ? 'lg:w-60 xl:w-64' : 'lg:w-72 xl:w-80'} shrink-0 ${mobileTab === 'party' ? 'block' : 'hidden lg:block'}`}>
+          {heroes.length === 0 ? (
+            <div className="h-full p-5 bg-[#120f18] border-r border-amber-950/60 text-sm text-stone-300 space-y-2">
+              <p className="font-cinzel font-bold text-amber-200">Aún no hay personajes</p>
+              <p className="text-xs text-stone-400">Crea el tuyo con «Crear mi personaje»: se unirá a la partida en cuanto el DM lo reciba.</p>
+            </div>
+          ) : (
           <PartyPanel
             character={character}
             party={sceneHeroes}
@@ -250,6 +260,7 @@ export default function GuestTable({ code, name, kind, onLeave }) {
             fight={encounter}
             atTavern={isAtTavern(sceneWorldView)}
           />
+          )}
         </div>
 
         <div className={`flex-1 min-w-0 flex-col h-full overflow-hidden ${mobileTab === 'story' ? 'flex' : 'hidden lg:flex'}`}>
