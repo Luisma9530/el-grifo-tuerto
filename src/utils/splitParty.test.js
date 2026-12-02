@@ -4,7 +4,7 @@ import { restParty, applySceneEffects, finishFight } from './partyActions';
 import {
   startApart, isSplit, groupOf, scopeParty, unscopeParty, inScope, moveGroup, countSceneTurn, laneQueue,
   sceneWorld, sceneMessages, tagNewMessages, readablePrologues, visibleScenes, placeNewMember, setHook,
-  normalizeSplit, SCENE_TURNS, sceneIdOf, chronicleKeyOf
+  normalizeSplit, SCENE_TURNS, sceneIdOf, chronicleKeyOf, gatherParty
 } from './splitParty';
 
 const hero = (id, name, over = {}) => ({ id, name, race: 'Humano', class: 'Guerrero', hp: 10, maxHp: 20, ac: 12, gold: 0, inventory: [], stats: { con: 10 }, hitDie: 10, level: 1, ...over });
@@ -236,5 +236,30 @@ describe('nuevos personajes y guardado', () => {
     expect(scope).toBe(party);
     const changed = { ...party, gold: 9 };
     expect(unscopeParty(party, 'a', changed)).toBe(changed);
+  });
+});
+
+describe('un DM humano reúne al grupo', () => {
+  it('todos llegan al lugar elegido: una sola bolsa y los prólogos guardados', () => {
+    const party = createParty([hero('a', 'Ana'), hero('b', 'Bruno'), hero('c', 'Cira')]);
+    const three = startApart(party, { a: 'z1', b: 'z2', c: 'z3' }, { gold: { a: 10, b: 20, c: 5 }, meetingNodeId: 'tavern' });
+    expect(three.split.groups).toHaveLength(3);
+    const res = gatherParty(three, 'tavern', { placeOf: id => world.mapNodes.find(n => n.id === id)?.name });
+    expect(isSplit(res.party)).toBe(false);
+    expect(res.party.gold).toBe(35);
+    expect(res.party.members.map(m => m.id)).toEqual(['a', 'b', 'c']);
+    expect(res.party.prologues.map(p => p.place).sort()).toEqual(['Bosque', 'Minas', 'Monasterio']);
+  });
+
+  it('si un grupo ya está allí, los demás van a él', () => {
+    const res = gatherParty(apart(), 'z2');
+    expect(isSplit(res.party)).toBe(false);
+    expect(res.party.gold).toBe(35);
+    expect(res.joined.map(j => j.names).sort()).toEqual(['Ana', 'Bruno y Cira']);
+  });
+
+  it('un grupo que ya está junto no cambia', () => {
+    const together = createParty([hero('a', 'Ana')]);
+    expect(gatherParty(together, 'z1').party).toBe(together);
   });
 });

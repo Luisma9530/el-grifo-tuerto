@@ -3,7 +3,7 @@ import {
   createRoom, joinPlayer, setPresence, restoreRoom, roomToSave, setRoomMode, castVote, tallyAll, controllerOf, isDmRoom, seatLimit,
   claimCharacter, removePlayer, MAX_PLAYERS
 } from './room';
-import { addRequest, takeRequest, cooldownLeft, pendingRequest, describeRequest, REQUEST_COOLDOWN_MS } from './dmRoom';
+import { addRequest, takeRequest, cooldownLeft, pendingRequest, describeRequest, REQUEST_COOLDOWN_MS, holdCharacter, releaseHeld, dmHolds } from './dmRoom';
 import { sanitizeIntent, applyIntent } from './protocol';
 import { publicRoom } from './snapshot';
 
@@ -135,5 +135,41 @@ describe('the protocol with a human DM', () => {
     const claimed = applyIntent(room, game(), 'ana', { type: 'claim', characterId: 'brena' });
     expect(claimed.ok).toBe(true);
     expect(applyIntent(claimed.room, game(), 'ana', { type: 'act', characterId: 'brena', kind: 'text', payload: { text: 'Abro la puerta' } }).queued).toBeTruthy();
+  });
+});
+
+describe('the DM plays the character of an absent player', () => {
+  // Ana plays Brena and leaves; Bea stays
+  const anaAway = () => setPresence(claimCharacter(dmRoom(), 'ana', 'brena', CHARS).room, ['bea'], CHARS);
+
+  it('by default it waits for its player; the DM may take it and let it go', () => {
+    let room = anaAway();
+    expect(dmHolds(room, 'brena')).toBe(false);
+    expect(applyIntent(room, game(), 'h', { type: 'act', characterId: 'brena', kind: 'text', payload: { text: 'Vigilo' } }).ok).toBe(false);
+    room = holdCharacter(room, 'brena').room;
+    expect(dmHolds(room, 'brena')).toBe(true);
+    expect(publicRoom(room).dmHeld).toEqual(['brena']);
+    const acted = applyIntent(room, game(), 'h', { type: 'act', characterId: 'brena', kind: 'text', payload: { text: 'Vigilo' } });
+    expect(acted.ok).toBe(true);
+    expect(acted.queued).toMatchObject({ playerId: 'h', characterId: 'brena' });
+    // ...but the equipment and the level stay the player's
+    expect(applyIntent(room, game(), 'h', { type: 'equip', characterId: 'brena', hands: {}, armorId: null }).ok).toBe(false);
+    room = releaseHeld(room, 'brena');
+    expect(dmHolds(room, 'brena')).toBe(false);
+  });
+
+  it('only characters of an absent player: not a free one, not one whose player is here', () => {
+    expect(holdCharacter(anaAway(), 'tobias').ok).toBe(false);
+    const here = claimCharacter(dmRoom(), 'ana', 'brena', CHARS).room;
+    expect(holdCharacter(here, 'brena').ok).toBe(false);
+    const duncan = setPresence(claimCharacter(setPresence(join(createRoom({ code: 'X', hostId: 'h', hostName: 'L' }), 'ana', 'Ana'), ['ana'], CHARS), 'ana', 'brena', CHARS).room, [], CHARS);
+    expect(holdCharacter(duncan, 'brena').ok).toBe(false);
+  });
+
+  it('goes back to its player by itself when they come back (or are removed)', () => {
+    const held = holdCharacter(anaAway(), 'brena').room;
+    expect(setPresence(held, ['ana', 'bea'], CHARS).dmHeld).toEqual([]);
+    expect(removePlayer(held, 'ana').dmHeld).toEqual([]);
+    expect(restoreRoom(roomToSave(held), {}).dmHeld).toEqual([]);
   });
 });

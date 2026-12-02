@@ -332,6 +332,27 @@ export function moveGroup(party, groupId, nodeId, { placeOf = () => '' } = {}) {
   };
 }
 
+/**
+ * Everyone meets at a node at once (a human DM gathers the party, see dmTable.js):
+ * a single meeting of every group there (moveGroup adds up the purses and keeps
+ * each group's prologue, named after where it was played).
+ * @returns {{ party, joined: [{ id, names, place, ... }] }} joined: the groups that came together
+ */
+export function gatherParty(party, nodeId, { placeOf = () => '' } = {}) {
+  if (!isSplit(party) || !nodeId) return { party, joined: [] };
+  const [first, ...rest] = party.split.groups;
+  const from = new Map(party.split.groups.map(g => [g.id, String(placeOf(g.nodeId) || '').slice(0, 80)]));
+  // The others are already there; the first one arrives and they all meet
+  const staged = { ...party, split: { ...party.split, groups: [first, ...rest.map(g => ({ ...g, nodeId }))] } };
+  const res = moveGroup(staged, first.id, nodeId, { placeOf });
+  if (!res.met) return { party: res.party, joined: [] };
+  const named = item => (from.has(item.id) ? { ...item, place: from.get(item.id) } : item);
+  return {
+    party: { ...res.party, prologues: (res.party.prologues || []).map(named) },
+    joined: res.met.joined.map(named)
+  };
+}
+
 /** Where a group is. */
 export const nodeOfGroup = (party, groupId) => groupById(party, groupId)?.nodeId || null;
 

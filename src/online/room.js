@@ -20,6 +20,7 @@
 //     mode: 'duncan' | 'dm'   // who narrates: Duncan (the AI) or the host as a human DM (see dmRoom.js)
 //     requests: [{ id, kind, playerId, payload, label, at }]   // human DM: what the players ask the DM (dmRoom.js)
 //     askedAt: { ['kind:playerId']: time }                     // human DM: last request of each kind, for the cooldown
+//     dmHeld: [characterId]   // human DM: characters of absent players the DM plays meanwhile (dmRoom.js)
 //   }
 //
 // With a human DM (`mode: 'dm'`) the host only directs: they never play a character,
@@ -79,14 +80,15 @@ export function createRoom({ code, hostId, hostName, mode = 'duncan' }) {
     shareScenes: false,
     mode: ROOM_MODES.includes(mode) ? mode : 'duncan',
     requests: [],
-    askedAt: {}
+    askedAt: {},
+    dmHeld: []
   };
 }
 
 /** Choose who narrates (only when the room opens: the host's choice). */
 export function setRoomMode(room, mode) {
   if (!ROOM_MODES.includes(mode) || mode === room.mode) return room;
-  const next = { ...room, mode, requests: [], askedAt: {} };
+  const next = { ...room, mode, requests: [], askedAt: {}, dmHeld: [] };
   // (a human DM has no votes: the leftover characters wait for a player)
   return mode === 'dm' ? { ...next, voted: {}, votes: {}, ties: {} } : next;
 }
@@ -108,7 +110,7 @@ export function restoreRoom(saved, { hostId, hostName } = {}) {
   // (the requests to the DM were for that session: they are asked again)
   return {
     ...room, players, queue: [], ties: saved.ties || {}, chat: Array.isArray(saved.chat) ? saved.chat.slice(-MAX_CHAT) : [], shareScenes: saved.shareScenes === true,
-    mode: ROOM_MODES.includes(saved.mode) ? saved.mode : 'duncan', requests: [], askedAt: {}
+    mode: ROOM_MODES.includes(saved.mode) ? saved.mode : 'duncan', requests: [], askedAt: {}, dmHeld: []
   };
 }
 
@@ -155,8 +157,24 @@ export function setPresence(room, presentIds, characterIds = null) {
   playerList(room).forEach(p => {
     players[p.id] = { ...p, connected: p.isHost || present.has(p.id) };
   });
-  const next = { ...room, players };
+  const next = pruneHeld({ ...room, players });
   return characterIds ? tallyAll(next, characterIds) : next;
+}
+
+/**
+ * The player who owns a character and is away now (not the host), or null. With a
+ * human DM, the DM may play that character until they come back (dmRoom.js).
+ */
+export function awayOwnerOf(room, characterId) {
+  const owner = room?.claims?.[characterId] || room?.voted?.[characterId] || null;
+  return owner && owner !== room.hostId && room.players?.[owner] && !isConnected(room, owner) ? owner : null;
+}
+
+/** The DM lets go of the characters whose player came back (or that have no player any more). */
+export function pruneHeld(room) {
+  const held = room?.dmHeld || [];
+  const keep = held.filter(cid => awayOwnerOf(room, cid));
+  return keep.length === held.length ? room : { ...room, dmHeld: keep };
 }
 
 /** The host removes a player who is gone: their characters go back to the host. */
@@ -167,7 +185,7 @@ export function removePlayer(room, id) {
   delete players[id];
   const drop = map => Object.fromEntries(Object.entries(map).filter(([, pid]) => pid !== id));
   const votes = Object.fromEntries(Object.entries(room.votes).map(([cid, v]) => [cid, Object.fromEntries(Object.entries(v).filter(([voter, cand]) => voter !== id && cand !== id))]));
-  return {
+  const next = {
     ...room,
     players,
     claims: drop(room.claims),
@@ -176,6 +194,7 @@ export function removePlayer(room, id) {
     queue: room.queue.filter(q => q.playerId !== id),
     requests: (room.requests || []).filter(r => r.playerId !== id)
   };
+  return pruneHeld(next);
 }
 
 // ---------------------------------------------------------------- control
@@ -281,7 +300,7 @@ export function tallyAll(room, characterIds) {
   const only = map => Object.fromEntries(Object.entries(map).filter(([cid]) => keep.has(cid)));
   next = { ...next, voted: only(next.voted), votes: only(next.votes), ties: only(next.ties), claims: Object.fromEntries(Object.entries(next.claims).filter(([cid]) => characterIds.includes(cid))) };
   // A human DM: no votes (the leftover characters wait for a player to choose them)
-  if (isDmRoom(next)) return { ...next, voted: {}, votes: {}, ties: {} };
+  if (isDmRoom(next)) return pruneHeld({ ...next, voted: {}, votes: {}, ties: {} });
   keep.forEach(cid => { next = tallyVote(next, cid); });
   return next;
 }
@@ -362,4 +381,5 @@ export const roomToSave = room => ({
   code: room.code, hostId: room.hostId, players: room.players, claims: room.claims, voted: room.voted, votes: room.votes, ties: room.ties, chat: room.chat.slice(-30),
   shareScenes: Boolean(room.shareScenes),
   mode: isDmRoom(room) ? 'dm' : 'duncan'
+  // (dmHeld is not kept: the DM takes them again if they want)
 });

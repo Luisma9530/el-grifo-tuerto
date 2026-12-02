@@ -11,8 +11,12 @@
 //
 // Plain data on the host's room (everyone can see the pending requests); these
 // pure functions are the only way to change it.
+//
+// A character whose player is away waits for them. The DM may play it meanwhile
+// (`room.dmHeld: [characterId]`, holdCharacter) and let it go whenever they want;
+// it goes back to its player by itself when they come back (room.js pruneHeld).
 
-import { isDmRoom, isConnected, playerName } from './room';
+import { isDmRoom, isConnected, playerName, awayOwnerOf } from './room';
 
 /** How long a player waits between two requests of the same kind (ms). */
 export const REQUEST_COOLDOWN_MS = 30_000;
@@ -68,3 +72,21 @@ export function describeRequest(room, request) {
   if (request.kind === 'travel') return `${who} quiere que el grupo viaje a ${request.label || 'otro lugar'}.`;
   return `${who}: ${request.label}`;
 }
+
+// ---------------------------------------------------------------- characters of absent players
+
+/** Whether the DM plays this character now (its player is away). */
+export const dmHolds = (room, characterId) => isDmRoom(room) && (room.dmHeld || []).includes(characterId) && Boolean(awayOwnerOf(room, characterId));
+
+/** The DM takes a character while its player is away. @returns {{ ok, room } | { ok: false, error }} */
+export function holdCharacter(room, characterId) {
+  if (!isDmRoom(room)) return { ok: false, error: 'Esta sala no tiene DM humano.' };
+  if (!awayOwnerOf(room, characterId)) return { ok: false, error: 'Solo puedes llevar el personaje de un jugador desconectado.' };
+  if ((room.dmHeld || []).includes(characterId)) return { ok: true, room };
+  return { ok: true, room: { ...room, dmHeld: [...(room.dmHeld || []), characterId] } };
+}
+
+/** The DM lets it go (it waits for its player again). */
+export const releaseHeld = (room, characterId) => ((room.dmHeld || []).includes(characterId)
+  ? { ...room, dmHeld: room.dmHeld.filter(cid => cid !== characterId) }
+  : room);

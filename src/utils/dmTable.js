@@ -102,6 +102,12 @@ export function describeOpenCheck(name, label, roll, { advantage = false } = {})
   return `🎲 ${name} tira ${label}${how}: ${shown}.${crit} El DM decide qué consigue.`;
 }
 
+/** The places the players have not discovered yet (the DM sees them marked on their map). */
+export function undiscoveredIds(world) {
+  if (!world || !Array.isArray(world.knownNodeIds)) return [];
+  return (world.mapNodes || []).filter(n => !world.knownNodeIds.includes(n.id)).map(n => n.id);
+}
+
 /** The DM sees the whole map: the world without the fog of war (see mapFog.js). */
 export function dmMapView(world) {
   if (!world || !Array.isArray(world.knownNodeIds)) return world;

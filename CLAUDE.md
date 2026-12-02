@@ -115,8 +115,10 @@ Los números de línea son orientativos: confírmalos con grep.
 - **Party de 1 a 4** (`MAX_PARTY`); descanso largo = una habitación por miembro.
 - **DM humano:** el anfitrión elige al abrir la sala «Duncan» o «DM humano». Con DM no tiene
   personaje (el protocolo le niega `claim`/`act`/…), Duncan no se llama, no hay votaciones y todos
-  empiezan juntos. Los jugadores piden viajar (`travelRequest`) y el DM acepta o rechaza. Si el DM
-  se desconecta, la partida queda en pausa.
+  empiezan juntos (un grupo separado se reúne donde elige el DM, `gatherParty`). Los jugadores piden
+  viajar (`travelRequest`) y el DM acepta o rechaza. El personaje de un jugador desconectado espera,
+  salvo que el DM lo lleve («Llevarlo yo», `room.dmHeld`; vuelve solo a su jugador). El mapa del DM no
+  tiene niebla pero marca lo que los jugadores no han descubierto. Si el DM se desconecta, pausa.
 - **Cuenta opcional:** sin iniciar sesión todo funciona igual (navegador + JSON). Con sesión,
   el jugador sube a la nube las partidas que quiera; las ya subidas se actualizan solas
   (`autoSync.js`) solo si la copia de la nube sigue siendo la última que sincronizó ese

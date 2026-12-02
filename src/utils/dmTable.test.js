@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  normalizeDmTable, isHumanDm, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView,
+  normalizeDmTable, isHumanDm, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds,
   MAX_DM_NOTES, MAX_WHISPER
 } from './dmTable';
 import { migrateCampaign } from './campaignStorage';
@@ -72,5 +72,11 @@ describe('a human DM\'s table', () => {
     expect(world.knownNodeIds).toEqual(['a']);
     const open = { mapNodes: [] };
     expect(dmMapView(open)).toBe(open);
+  });
+
+  it('marks the places the players have not discovered yet', () => {
+    const world = { mapNodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], knownNodeIds: ['a'] };
+    expect(undiscoveredIds(world)).toEqual(['b', 'c']);
+    expect(undiscoveredIds({ mapNodes: [{ id: 'a' }] })).toEqual([]);
   });
 });

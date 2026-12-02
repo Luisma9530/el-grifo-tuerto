@@ -63,6 +63,7 @@ export const publicRoom = room => ({
   shareScenes: Boolean(room.shareScenes),
   // Who narrates: Duncan or a human DM (and what the players asked the DM, see dmRoom.js)
   mode: room.mode === 'dm' ? 'dm' : 'duncan',
+  dmHeld: room.dmHeld || [],
   requests: (room.requests || []).map(r => ({ id: r.id, kind: r.kind, playerId: r.playerId, payload: r.payload, label: r.label, at: r.at }))
 });
 

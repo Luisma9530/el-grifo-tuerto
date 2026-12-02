@@ -7,13 +7,16 @@ import RoomPanel from './RoomPanel';
  * The host's side panel: open a room for this campaign (name, and who narrates:
  * Duncan or the host as a human DM), then the room itself.
  * Without Supabase configured it explains what is missing.
- * defaultMode: 'duncan' | 'dm' (the campaign's); dmBlocked: why a human DM can't be chosen now, if so
+ * defaultMode: 'duncan' | 'dm' (the campaign's)
+ * gather: a party apart ({ nodes: [{ id, name }], defaultId }): with a human DM everyone plays
+ *   together, so the DM chooses where they meet; null when the party is together
  */
-export default function HostRoomDrawer({ isOpen, onClose, kind, online, defaultName = '', onOpenRoom, defaultMode = 'duncan', dmBlocked = null, ...panel }) {
+export default function HostRoomDrawer({ isOpen, onClose, kind, online, defaultName = '', onOpenRoom, defaultMode = 'duncan', gather = null, ...panel }) {
   useEscapeKey(isOpen, onClose);
   const [name, setName] = useState(defaultName);
-  const [picked, setMode] = useState(defaultMode);
-  const mode = dmBlocked ? 'duncan' : picked;
+  const [mode, setMode] = useState(defaultMode);
+  const [gatherId, setGatherId] = useState(null);
+  const meetAt = gather?.nodes.some(n => n.id === gatherId) ? gatherId : gather?.defaultId || gather?.nodes[0]?.id || null;
   if (!isOpen) return null;
   const room = online.status === 'open' ? online.room : null;
 
@@ -37,15 +40,15 @@ export default function HostRoomDrawer({ isOpen, onClose, kind, online, defaultN
             </p>
           </div>
         ) : (
-          <form className="p-4 space-y-3 text-sm text-stone-300" onSubmit={e => { e.preventDefault(); onOpenRoom(name, mode); }}>
+          <form className="p-4 space-y-3 text-sm text-stone-300" onSubmit={e => { e.preventDefault(); onOpenRoom(name, mode, mode === 'dm' ? meetAt : null); }}>
             <fieldset className="space-y-1.5">
               <legend className="text-xs text-stone-400 mb-1">¿Quién dirige la partida?</legend>
               {[
                 { id: 'duncan', label: '🧔‍♂️ Duncan (la IA)', hint: 'Tú también juegas con tu personaje y Duncan narra para todos.' },
-                { id: 'dm', label: '🎭 DM humano: dirijo yo', hint: dmBlocked || 'No juegas con ningún personaje: narras, susurras a un jugador y decides los viajes. Duncan queda apagado.' }
+                { id: 'dm', label: '🎭 DM humano: dirijo yo', hint: 'No juegas con ningún personaje: narras, susurras a un jugador y decides los viajes. Duncan queda apagado.' }
               ].map(o => (
-                <label key={o.id} className={`flex items-start gap-2 p-2 rounded-lg border text-xs cursor-pointer ${mode === o.id ? 'border-sky-500 bg-sky-950/30 text-sky-100' : 'border-stone-800 text-stone-300'} ${o.id === 'dm' && dmBlocked ? 'opacity-50 cursor-not-allowed' : ''}`}>
-                  <input type="radio" name="room-mode" value={o.id} checked={mode === o.id} disabled={o.id === 'dm' && Boolean(dmBlocked)} onChange={() => setMode(o.id)} className="mt-0.5 accent-sky-500" />
+                <label key={o.id} className={`flex items-start gap-2 p-2 rounded-lg border text-xs cursor-pointer ${mode === o.id ? 'border-sky-500 bg-sky-950/30 text-sky-100' : 'border-stone-800 text-stone-300'}`}>
+                  <input type="radio" name="room-mode" value={o.id} checked={mode === o.id} onChange={() => setMode(o.id)} className="mt-0.5 accent-sky-500" />
                   <span>
                     <span className="font-semibold">{o.label}</span>
                     <span className="block text-[10px] text-stone-400">{o.hint}</span>
@@ -53,6 +56,16 @@ export default function HostRoomDrawer({ isOpen, onClose, kind, online, defaultN
                 </label>
               ))}
             </fieldset>
+            {mode === 'dm' && gather && (
+              <label className="block p-2 rounded-lg border border-violet-800/60 bg-violet-950/20 text-xs">
+                <span className="text-violet-100 font-semibold">El grupo está separado: ¿dónde se junta?</span>
+                <span className="block text-[10px] text-stone-400 mb-1">Con DM humano todos juegan juntos. Al abrir la sala, cada grupo llega a ese lugar (las bolsas se suman y los prólogos quedan en el historial).</span>
+                <select value={meetAt || ''} onChange={e => setGatherId(e.target.value)} aria-label="Lugar donde se junta el grupo"
+                  className="w-full bg-[#1a1523] border border-stone-700 rounded px-2 py-1 text-stone-100">
+                  {gather.nodes.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
+                </select>
+              </label>
+            )}
             {mode === 'dm' ? (
               <p>
                 Abre una sala para esta campaña: tus amigos entran con su nombre y el código (hasta 4 jugadores, sin contarte)

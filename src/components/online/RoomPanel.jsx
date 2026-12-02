@@ -103,6 +103,8 @@ export default function RoomPanel({ room, me, isHost = false, characters = [], l
             const tally = !dm && leftovers.has(c.id) ? voteTally(room, c.id) : null;
             // With a human DM a character nobody plays is free (the DM never plays it)
             const free = dm && controller === room.hostId;
+            // ...unless the DM took it while its player is away (dmRoom.js)
+            const held = dm && away && (room.dmHeld || []).includes(c.id);
             const myVote = room.votes[c.id]?.[me];
             const tie = room.ties[c.id];
             return (
@@ -112,13 +114,20 @@ export default function RoomPanel({ room, me, isHost = false, characters = [], l
                   <div className="flex-1 min-w-0">
                     <p className="font-semibold text-stone-100 truncate">{c.name}</p>
                     <p className="text-[10px] text-stone-400">
-                      {free ? (away ? `${playerName(room, owner)} se ha desconectado: su personaje espera a que vuelva` : 'Libre: nadie lo juega aún') : (<>
+                      {free ? (held ? `Lo lleva el DM mientras ${playerName(room, owner)} no está` : away ? `${playerName(room, owner)} se ha desconectado: su personaje espera a que vuelva` : 'Libre: nadie lo juega aún') : (<>
                       Lo juega <strong className={controller === me ? 'text-amber-300' : 'text-stone-200'}>{controller === me ? 'tú' : playerName(room, controller)}</strong>
                       {away && ` (${playerName(room, owner)} se ha desconectado)`}
                       {!claimed && room.voted[c.id] && ' · por votación'}
                       </>)}
                     </p>
                   </div>
+                  {dm && isHost && away && hostOps?.hold && (
+                    <button onClick={() => (held ? hostOps.unhold(c.id) : hostOps.hold(c.id))}
+                      className={`text-[10px] px-2 py-1 rounded border ${held ? 'border-stone-700 hover:bg-stone-800' : 'border-violet-600 bg-violet-900/40 text-violet-100 hover:bg-violet-800/50'}`}
+                      title={held ? 'Deja de llevarlo: esperará a su jugador' : 'Llévalo tú mientras su jugador no está (vuelve a él cuando se conecte)'}>
+                      {held ? 'Soltarlo' : 'Llevarlo yo'}
+                    </button>
+                  )}
                   {claimed === me && (
                     <button onClick={() => onIntent({ type: 'release', characterId: c.id })} className="text-[10px] px-2 py-1 rounded border border-stone-700 hover:bg-stone-800">Soltar</button>
                   )}

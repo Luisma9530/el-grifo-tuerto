@@ -42,11 +42,14 @@ export default function StoryStream({
   onSelectScene = () => {},
   prologues = [],
   memberPlaces = null,
-  // A human DM directs the game (see utils/dmTable.js): { name, self } — self: this screen
-  // is the DM's (the box narrates to everyone instead of acting with a character)
+  // A human DM directs the game (see utils/dmTable.js): { name, self, actors, onActAs } — self:
+  // this screen is the DM's (the box narrates to everyone instead of acting with a character);
+  // actors: characters of absent players the DM plays meanwhile (onActAs(id, text))
   narrator = null
 }) {
-  const narrating = Boolean(narrator?.self);
+  const [voice, setVoice] = useState('dm');
+  const dmActor = narrator?.self ? (narrator.actors || []).find(a => a.id === voice) || null : null;
+  const narrating = Boolean(narrator?.self) && !dmActor;
   const canPick = actors || party;
   // A prologue being read (history of a scene that already joined another one)
   const [readingId, setReadingId] = useState(null);
@@ -69,7 +72,8 @@ export default function StoryStream({
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!inputText.trim() || locked) return;
-    onSendAction(inputText.trim());
+    if (dmActor) narrator.onActAs(dmActor.id, inputText.trim());
+    else onSendAction(inputText.trim());
     setInputText('');
   };
 
@@ -338,7 +342,17 @@ export default function StoryStream({
           <p className="mb-2 text-[11px] text-sky-200 bg-sky-950/30 border border-sky-900/50 rounded-lg px-2.5 py-1.5" role="status">{inputNotice}</p>
         )}
         <div className="flex items-center gap-2">
-          {!narrating && party.length > 1 && canPick.length > 0 && (
+          {narrator?.self && narrator.actors?.length > 0 && (
+            <label className="shrink-0 flex items-center gap-1 bg-[#1a1523] border border-violet-900/60 rounded-xl px-2 py-2.5 text-xs text-stone-200" title="Narrar como DM o actuar con el personaje de un jugador ausente">
+              <span className="sr-only">Quién habla</span>
+              <select value={dmActor ? dmActor.id : 'dm'} onChange={e => setVoice(e.target.value)} aria-label="Narrar o actuar con un personaje"
+                className="bg-transparent focus:outline-none max-w-[7rem] sm:max-w-[12rem] truncate">
+                <option value="dm" className="bg-[#1a1523]">🎭 Narrar</option>
+                {narrator.actors.map(a => <option key={a.id} value={a.id} className="bg-[#1a1523]">{a.avatar || '🛡️'} {a.name}</option>)}
+              </select>
+            </label>
+          )}
+          {!narrator?.self && party.length > 1 && canPick.length > 0 && (
             <label className="shrink-0 flex items-center gap-1 bg-[#1a1523] border border-amber-900/40 rounded-xl px-2 py-2.5 text-xs text-stone-200" title="Quién actúa: la acción, las tiradas y los atajos usan su ficha">
               <span aria-hidden="true">{character.avatar || '🛡️'}</span>
               <span className="sr-only">Quién actúa</span>
@@ -360,7 +374,7 @@ export default function StoryStream({
             value={inputText}
             disabled={locked}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder={narrating ? 'Narra lo que ocurre: lo leerán todos los jugadores…' : party.length > 1 ? `¿Qué hace ${character.name}?` : "¿Qué hace tu personaje? (Ej: 'Desenvaino y exijo ver al cabecilla', 'Me acerco sigiloso por la sombra')..."}
+            placeholder={narrating ? 'Narra lo que ocurre: lo leerán todos los jugadores…' : dmActor ? `¿Qué hace ${dmActor.name}? (lo llevas tú mientras su jugador no está)` : party.length > 1 ? `¿Qué hace ${character.name}?` : "¿Qué hace tu personaje? (Ej: 'Desenvaino y exijo ver al cabecilla', 'Me acerco sigiloso por la sombra')..."}
             className="flex-1 min-w-0 bg-[#1a1523] border border-amber-900/40 focus:border-amber-500 rounded-xl px-3 sm:px-4 py-3 text-sm text-stone-100 placeholder-stone-500 focus:outline-none transition-colors"
           />
           <MenuButton

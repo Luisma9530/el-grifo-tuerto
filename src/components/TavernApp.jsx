@@ -63,7 +63,7 @@ import {
 import {
   isSplit, groupOf, groupById, groupsOf, sceneIdOf, chronicleKey, chronicleKeyOf, scopeParty, unscopeParty, inScope, sceneWorld, withCurrentNode,
   sceneMessages, tagNewMessages, moveGroup, meetingNames, tavernNodeOf, placeGroupAt, setHook, setSuggestions, countSceneTurn, laneQueue, joinNames, groupNames,
-  readablePrologues, visibleScenes, placeNewMember, isOriginsCampaign, meetCurrent
+  readablePrologues, visibleScenes, placeNewMember, isOriginsCampaign, meetCurrent, gatherParty
 } from '../utils/splitParty';
 import { sceneNoteFor, hookLabel, zonesFor, suggestZone, zoneIntro } from '../utils/origins';
 import { sceneApiKeys, lentKeysByScene, sharedLentKeys, fallbackKeys, askWithKeyFallback } from '../utils/sceneKeys';
@@ -81,9 +81,9 @@ import { sheetIntents, labelFor, ABILITY_NAMES } from '../online/actions';
 import { CombatView, LevelUpModal, ShopModal, HostRoomDrawer, DmTableDrawer, preloadGameParts } from './game/lazyParts';
 import DmRequests from './online/DmRequests';
 import {
-  normalizeDmTable, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView
+  normalizeDmTable, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds
 } from '../utils/dmTable';
-import { takeRequest } from '../online/dmRoom';
+import { takeRequest, dmHolds, holdCharacter, releaseHeld } from '../online/dmRoom';
 import OpenedOnce from './OpenedOnce';
 import { whenIdle } from '../utils/lazyWithPreload';
 import OnlineToast from './online/OnlineToast';
@@ -1662,8 +1662,23 @@ export default function TavernApp({
     else online.notice(playerId, text);
   };
 
-  // mode: who narrates, Duncan or the host as a human DM (the campaign remembers it)
-  const openRoom = (name, mode = 'duncan') => {
+  // mode: who narrates, Duncan or the host as a human DM (the campaign remembers it).
+  // With a human DM everyone plays together: a party apart meets where the DM chose (gatherNodeId)
+  const openRoom = (name, mode = 'duncan', gatherNodeId = null) => {
+    if (mode === 'dm' && isSplit(partyRef.current)) {
+      const node = worldState.mapNodes?.find(n => n.id === gatherNodeId && n.status !== 'locked');
+      if (!node) return setOnlineNotice('Elige dónde se junta el grupo.');
+      if (Object.keys(encountersRef.current).some(lane => lane && encountersRef.current[lane])) {
+        return setOnlineNotice('Hay un combate abierto en una de las escenas: terminadlo antes de reunir al grupo.');
+      }
+      const placeOf = id => worldState.mapNodes?.find(n => n.id === id)?.name || '';
+      const res = gatherParty(partyRef.current, node.id, { placeOf });
+      setActiveShopKey(null);
+      setParty(res.party);
+      setWorld(w => withCurrentNode(isKnown(w, node.id) ? w : discoverNodes(w, [node.id], { party: res.party, by: membersOf(res.party).map(m => m.id) }).world, node.id));
+      recordEvent(`Todo el grupo se reúne en ${node.name}`);
+      pushSceneMessage(null, `🤝 Todo el grupo se reúne en ${node.name}: a partir de ahora jugáis juntos, con ${name || 'el DM'} como DM. Los prólogos de cada uno quedan en el historial.`);
+    }
     storePlayerName(name);
     setDmTable(t => setDmEnabled(t, mode === 'dm'));
     online.open(name, { mode });
@@ -1852,7 +1867,14 @@ export default function TavernApp({
       online.close();
       setIsRoomOpen(false);
     },
-    setShareScenes: on => online.update(r => setShareScenes(r, on))
+    setShareScenes: on => online.update(r => setShareScenes(r, on)),
+    // A human DM plays the character of an absent player meanwhile, or lets it go (dmRoom.js)
+    hold: characterId => online.update(r => {
+      const res = holdCharacter(r, characterId);
+      if (!res.ok) setOnlineNotice(res.error);
+      return res.ok ? res.room : r;
+    }),
+    unhold: characterId => online.update(r => releaseHeld(r, characterId))
   } : null;
   const unreadChat = room ? Math.max(0, room.chat.length - chatSeen) : 0;
 
@@ -1889,7 +1911,14 @@ export default function TavernApp({
     else tell(taken.playerId, `✋ El DM no acepta el viaje${node ? ` a ${node.name}` : ''} por ahora.`);
   };
   const dmOnly = () => setOnlineNotice('Con DM humano no juegas con personajes: sus acciones, su equipo y su nivel los decide su jugador. Tú narras, susurras y decides los viajes.');
-  const dmBlocked = !humanDm && isSplit(party) ? 'El grupo está separado: reúnelo antes de dirigir como DM humano (con DM todos empiezan juntos).' : null;
+  // The characters of absent players the DM took (they act with them until the player comes back)
+  const dmHeroes = humanDm && room ? heroes.filter(h => dmHolds(room, h.id)) : [];
+  const dmActs = dmHeroes.some(h => h.id === character.id);
+  // A party apart: before directing it, the DM chooses where everyone meets
+  const gatherOptions = !humanDm && isSplit(party) ? {
+    nodes: (worldState.mapNodes || []).filter(n => n.status !== 'locked').map(n => ({ id: n.id, name: n.name })),
+    defaultId: party.split.meetingNodeId || groupsOf(party)[0]?.nodeId || null
+  } : null;
 
   // ---------------------------------------------------------------- scenes (a party apart)
   // Alone, the player follows every scene (they play everyone); online, only the scenes
@@ -2029,11 +2058,11 @@ export default function TavernApp({
             longRestCost={longRestCost(scene)}
             onUpdateCharacter={next => (humanDm ? dmOnly() : notMine() || encounter ? null : setCharacter(normalizeEquipment(next)))}
             onOrderDrink={humanDm ? dmOnly : handleOrderDrink}
-            onRollCheck={humanDm ? dmOnly : act.check}
-            onCastSpell={humanDm ? dmOnly : act.spell}
+            onRollCheck={humanDm && !dmActs ? dmOnly : act.check}
+            onCastSpell={humanDm && !dmActs ? dmOnly : act.spell}
             onRest={handleRest}
             onLevelUp={() => (humanDm ? dmOnly() : notMine() ? null : setIsLevelUpOpen(true))}
-            onUseItem={humanDm ? dmOnly : act.item}
+            onUseItem={humanDm && !dmActs ? dmOnly : act.item}
             busy={isGenerating}
             inCombat={inCombat}
             fight={encounter}
@@ -2080,7 +2109,7 @@ export default function TavernApp({
                 onDiceRoll={handleDiceRollToChat}
                 inputLocked={false}
                 inputNotice={room ? null : 'La sala está cerrada: ábrela («Online») para que entren los jugadores. Lo que narres queda en la crónica.'}
-                narrator={{ name: dmName, self: true }}
+                narrator={{ name: dmName, self: true, actors: dmHeroes, onActAs: (id, text) => submit(sheetIntents(id).text(text)) }}
               />
             </>
           ) : (
@@ -2119,6 +2148,7 @@ export default function TavernApp({
         >
           <WorldMapPanel
             world={mapWorld}
+            unknownToPlayers={humanDm ? undiscoveredIds(world) : null}
             onTravelToNode={humanDm ? node => handleTravelToNode(node) : act.travel}
             members={mapMembers}
             meetingNodeId={meetingNodeId}
@@ -2128,7 +2158,7 @@ export default function TavernApp({
             quests={quests}
             onAbandonQuest={handleAbandonQuest}
             onQuestSeen={handleQuestSeen}
-            onOpenShop={encounter ? null : handleOpenShop}
+            onOpenShop={encounter ? null : humanDm && !dmActs ? dmOnly : handleOpenShop}
           />
         </SideColumn>
 
@@ -2166,7 +2196,7 @@ export default function TavernApp({
           defaultName={storedPlayerName()}
           onOpenRoom={openRoom}
           defaultMode={humanDm ? 'dm' : 'duncan'}
-          dmBlocked={dmBlocked}
+          gather={gatherOptions}
           me={room?.hostId}
           characters={heroes}
           link={room ? roomLink(room.code, onlineKind, undefined, online.print) : ''}

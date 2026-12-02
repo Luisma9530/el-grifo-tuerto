@@ -11,7 +11,7 @@ import { cleanDraft } from './newHero';
 import { cleanSealed, isSlotId } from './keyLending';
 import { publicOnly } from './security';
 import { MAX_PARTY } from '../utils/party';
-import { addRequest } from './dmRoom';
+import { addRequest, dmHolds } from './dmRoom';
 import {
   isDmRoom, isConnected, canControl, claimOf, claimCharacter, releaseCharacter, castVote, restartVotes,
   enqueueAction, cancelAction, addChat
@@ -28,6 +28,8 @@ const ABILITIES = ['fue', 'des', 'con', 'int', 'sab', 'car'];
 const ACT_KINDS = ['text', 'check', 'attack', 'spell', 'item', 'travel'];
 // What a human DM never does: they direct, the players play their characters
 const DM_NEVER = ['claim', 'vote', 'act', 'create', 'equip', 'levelUp', 'combat'];
+// ...but what they may do with the character of an absent player they took (equipment and level stay the player's)
+const DM_MAY_HOLD = ['act', 'combat'];
 const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn', 'move', 'dash', 'disengage'];
 /** A square of the battle map (the engine checks it is on the board and reachable). */
 const square = c => (c && typeof c === 'object' && Number.isInteger(c.x) && Number.isInteger(c.y) && c.x >= 0 && c.y >= 0 && c.x < 32 && c.y < 32 ? { x: c.x, y: c.y } : null);
@@ -229,7 +231,9 @@ export function applyIntent(room, game, playerId, intent) {
   const nameOf = cid => names[cid] || 'ese personaje';
   const wrap = res => (res.ok ? { ok: true, room: res.room } : res);
   // A human DM directs: they never play a character (see room.js)
-  if (isDmRoom(room) && playerId === room.hostId && DM_NEVER.includes(intent.type)) {
+  // (except playing, while the player is away, a character the DM took: see dmRoom.js)
+  const heldByDm = DM_MAY_HOLD.includes(intent.type) && dmHolds(room, intent.characterId);
+  if (isDmRoom(room) && playerId === room.hostId && DM_NEVER.includes(intent.type) && !heldByDm) {
     return { ok: false, error: 'Con DM humano, el DM dirige la partida: los personajes los juegan los jugadores.' };
   }
 

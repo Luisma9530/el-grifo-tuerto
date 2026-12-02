@@ -32,12 +32,15 @@ function MemberToken({ member }) {
  * drawn as tokens where each one is, also when the party is apart (see splitParty.js).
  * `meetingNodeId` is the meeting point once this scene has a reason to go there,
  * `travelLocked` why travelling has to wait.
+ * `unknownToPlayers` (a human DM's map, without fog): ids of the places the players have not
+ * discovered yet, marked so the DM tells them apart.
  */
 export default function WorldMapPanel({
   world, onTravelToNode, summary = '', events = [], onOpenShop, shopsLocked = null,
   quests = [], onAbandonQuest = () => {}, onQuestSeen = () => {},
-  members = [], meetingNodeId = null, travelLocked = null
+  members = [], meetingNodeId = null, travelLocked = null, unknownToPlayers = null
 }) {
+  const hiddenFromPlayers = node => Boolean(unknownToPlayers?.includes(node.id));
   const [tab, setTab] = useState('map'); // 'map' | 'quests' | 'diary'
   const travel = node => {
     if (travelLocked || !canTravelTo(world, node)) return;
@@ -53,7 +56,7 @@ export default function WorldMapPanel({
   const nodeTitle = node => {
     const who = membersAt(node.id).map(m => m.name);
     const base = known(node) ? `${node.name} - ${node.desc}` : `${UNKNOWN_NAME}${canTravelTo(world, node) ? ' · puedes explorarlo' : ''}`;
-    return `${base}${who.length ? ` · Aquí: ${who.join(', ')}` : ''}${node.id === meetingNodeId ? ' · Punto de encuentro' : ''}`;
+    return `${base}${who.length ? ` · Aquí: ${who.join(', ')}` : ''}${node.id === meetingNodeId ? ' · Punto de encuentro' : ''}${hiddenFromPlayers(node) ? ' · Los jugadores aún no lo han descubierto' : ''}`;
   };
   const here = currentNode(world);
   const shops = shopsAt(here, world);
@@ -175,6 +178,10 @@ export default function WorldMapPanel({
                 }`}>
                   {isCurrent ? '📍' : !isKnownNode ? '❔' : isLocked ? '🔒' : node.id === meetingNodeId ? '🧭' : '🏛️'}
                 </div>
+                {/* A human DM's map: not discovered by the players yet */}
+                {hiddenFromPlayers(node) && (
+                  <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-violet-700 border border-violet-300 text-[8px] flex items-center justify-center pointer-events-none" aria-label="sin descubrir por los jugadores">👁</span>
+                )}
 
                 {/* Who is there: one token per member (yours with a white ring) */}
                 {present.length > 0 && (
@@ -205,6 +212,10 @@ export default function WorldMapPanel({
           </ul>
         )}
 
+        {unknownToPlayers?.length > 0 && (
+          <p className="-mt-1 text-[10px] text-violet-300">👁 Ves todo el mapa: los lugares marcados ({unknownToPlayers.length}) los jugadores aún no los han descubierto.</p>
+        )}
+
         {/* Current Location & Explored Nodes list */}
         <details>
           <summary className="cursor-pointer select-none text-[11px] font-mono uppercase text-stone-400 tracking-wider mb-2 hover:text-amber-300">
@@ -230,6 +241,7 @@ export default function WorldMapPanel({
                     {node.status === 'current' && <span className="text-amber-400">● Actual:</span>}
                     <span>{known(node) ? node.name : UNKNOWN_NAME}</span>
                   </div>
+                  {hiddenFromPlayers(node) && <p className="text-[10px] text-violet-300 mt-0.5">👁 Los jugadores aún no lo han descubierto.</p>}
                   <p className="text-[10px] text-stone-400 mt-0.5 leading-tight">
                     {known(node) ? node.desc : 'Un camino que nadie del grupo ha recorrido todavía.'}
                   </p>
