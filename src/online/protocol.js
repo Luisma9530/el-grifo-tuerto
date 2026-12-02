@@ -9,9 +9,11 @@
 
 import { cleanDraft } from './newHero';
 import { cleanSealed, isSlotId } from './keyLending';
+import { publicOnly } from './security';
 import { MAX_PARTY } from '../utils/party';
+import { addRequest, dmHolds } from './dmRoom';
 import {
-  isConnected, canControl, claimOf, claimCharacter, releaseCharacter, castVote, restartVotes,
+  isDmRoom, isConnected, canControl, claimOf, claimCharacter, releaseCharacter, castVote, restartVotes,
   enqueueAction, cancelAction, addChat
 } from './room';
 
@@ -24,6 +26,10 @@ export const MAX_INTENT_BYTES = 8000;
 const ABILITIES = ['fue', 'des', 'con', 'int', 'sab', 'car'];
 // 'travel': while the party is apart, a player moves their own group on the map
 const ACT_KINDS = ['text', 'check', 'attack', 'spell', 'item', 'travel'];
+// What a human DM never does: they direct, the players play their characters
+const DM_NEVER = ['claim', 'vote', 'act', 'create', 'equip', 'levelUp', 'combat'];
+// ...but what they may do with the character of an absent player they took (equipment and level stay the player's)
+const DM_MAY_HOLD = ['act', 'combat'];
 const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn', 'move', 'dash', 'disengage'];
 /** A square of the battle map (the engine checks it is on the board and reachable). */
 const square = c => (c && typeof c === 'object' && Number.isInteger(c.x) && Number.isInteger(c.y) && c.x >= 0 && c.y >= 0 && c.x < 32 && c.y < 32 ? { x: c.x, y: c.y } : null);
@@ -51,6 +57,16 @@ export function sanitizeIntent(raw) {
     }
     case 'revote':
       return { ok: true, intent: { type: 'revote' } };
+    case 'travelRequest': {
+      // Human DM: a player asks the DM to move the party to a node of the map
+      const nodeId = id(raw.nodeId);
+      return nodeId ? { ok: true, intent: { type: 'travelRequest', nodeId } } : bad;
+    }
+    case 'whisperKey': {
+      // Human DM: the public half of the key the DM's whispers are encrypted with (see whispers.js)
+      const key = publicOnly(raw.key);
+      return key ? { ok: true, intent: { type: 'whisperKey', key } } : bad;
+    }
     case 'chat': {
       const text = str(raw.text, MAX_CHAT_TEXT);
       return text ? { ok: true, intent: { type: 'chat', text } } : { ok: false, error: 'El mensaje está vacío.' };
@@ -214,8 +230,22 @@ export function applyIntent(room, game, playerId, intent) {
   const sceneOf = cid => (game.sceneOf ? game.sceneOf(cid) : game);
   const nameOf = cid => names[cid] || 'ese personaje';
   const wrap = res => (res.ok ? { ok: true, room: res.room } : res);
+  // A human DM directs: they never play a character (see room.js)
+  // (except playing, while the player is away, a character the DM took: see dmRoom.js)
+  const heldByDm = DM_MAY_HOLD.includes(intent.type) && dmHolds(room, intent.characterId);
+  if (isDmRoom(room) && playerId === room.hostId && DM_NEVER.includes(intent.type) && !heldByDm) {
+    return { ok: false, error: 'Con DM humano, el DM dirige la partida: los personajes los juegan los jugadores.' };
+  }
 
   switch (intent.type) {
+    case 'travelRequest': {
+      if (!isDmRoom(room)) return { ok: false, error: 'Los viajes del grupo los decide el anfitrión.' };
+      if (!(game.nodeIds || []).includes(intent.nodeId)) return { ok: false, error: 'Ese lugar no está en el mapa.' };
+      if (game.inCombat) return { ok: false, error: 'En pleno combate no se viaja.' };
+      const label = game.labelFor?.('travel', { nodeId: intent.nodeId }) || '';
+      const res = addRequest(room, playerId, { kind: 'travel', payload: { nodeId: intent.nodeId }, label }, game.now ? game.now() : Date.now());
+      return res.ok ? { ok: true, room: res.room, request: res.request } : res;
+    }
     case 'claim':
       return wrap(claimCharacter(room, playerId, intent.characterId, characterIds));
     case 'release':

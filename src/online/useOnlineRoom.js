@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { connectTransport } from './transport';
 import { createHostSession, createGuestSession } from './session';
-import { createRoom, restoreRoom, roomToSave, newRoomCode, normalizeCode, cleanName } from './room';
+import { createRoom, restoreRoom, roomToSave, newRoomCode, normalizeCode, cleanName, setRoomMode } from './room';
 import { createIdentity, randomId } from './security';
 import { keyPrint } from './keyLending';
 import { storedPlayerName } from './playerName';
@@ -39,14 +39,15 @@ export const wasOnline = campaignId => Boolean(campaignId && read(HOST_KEY(campa
  * @param getGame () => context for checking intents (see protocol.js applyIntent)
  * @param onCombat (characterId, action, playerId) => void
  * @param onDirect (direct, playerId) => void (see protocol.js applyIntent)
+ * @param getWhispers (playerId) => [{ id, at, text }] | null: a human DM's whispers (see whispers.js)
  */
-export function useHostRoom({ campaignId, kind, getGame, onCombat, onDirect = () => {} }) {
+export function useHostRoom({ campaignId, kind, getGame, onCombat, onDirect = () => {}, getWhispers = () => null }) {
   const [state, setState] = useState({ status: 'off', room: null, error: null, lenders: [], lentCounts: {}, print: '' });
   const sessionRef = useRef(null);
   // The host's signing key (to sign its offer to receive lent keys), kept with the room
   const signerRef = useRef(null);
-  const callbacks = useRef({ getGame, onCombat, onDirect });
-  callbacks.current = { getGame, onCombat, onDirect };
+  const callbacks = useRef({ getGame, onCombat, onDirect, getWhispers });
+  callbacks.current = { getGame, onCombat, onDirect, getWhispers };
 
   const save = useCallback((room, identities, active = true) => {
     if (!campaignId) return;
@@ -55,12 +56,14 @@ export function useHostRoom({ campaignId, kind, getGame, onCombat, onDirect = ()
   }, [campaignId]);
 
   // hostName: the name typed when opening it (null when it reopens by itself: the saved one is kept)
-  const open = useCallback(async hostName => {
+  // mode: who narrates, 'duncan' or 'dm' (a human DM); null keeps the saved room's
+  const open = useCallback(async (hostName, { mode = null } = {}) => {
     if (!kind || !campaignId || sessionRef.current) return;
     setState(s => ({ ...s, status: 'opening', error: null }));
     const saved = read(HOST_KEY(campaignId));
     const restored = saved?.room ? restoreRoom(saved.room, { hostName }) : null;
-    const room = restored || createRoom({ code: newRoomCode(), hostId: randomId('h'), hostName: hostName || storedPlayerName() || 'Anfitrión' });
+    const made = restored || createRoom({ code: newRoomCode(), hostId: randomId('h'), hostName: hostName || storedPlayerName() || 'Anfitrión' });
+    const room = mode ? setRoomMode(made, mode) : made;
     try {
       const signer = saved?.signer?.publicJwk && saved.signer.privateJwk ? saved.signer : await createIdentity('s');
       signerRef.current = { publicJwk: signer.publicJwk, privateJwk: signer.privateJwk };
@@ -78,6 +81,7 @@ export function useHostRoom({ campaignId, kind, getGame, onCombat, onDirect = ()
           save(next, identities);
         },
         signer: signerRef.current,
+        getWhispers: playerId => callbacks.current.getWhispers(playerId),
         onLending: (lenders, lentCounts) => setState(s => ({ ...s, lenders, lentCounts }))
       });
       sessionRef.current = session;
@@ -115,6 +119,8 @@ export function useHostRoom({ campaignId, kind, getGame, onCombat, onDirect = ()
     submit: useCallback(intent => sessionRef.current?.submit(intent) || { ok: false, error: 'La sala está cerrada.' }, []),
     update: useCallback(fn => sessionRef.current?.update(fn), []),
     notice: useCallback((to, text) => sessionRef.current?.notice(to, text), []),
+    /** Send a player their whispers again (a human DM wrote a new one). */
+    sendWhispers: useCallback(playerId => sessionRef.current?.sendWhispers(playerId), []),
     /** The keys the players lent for this session: { [playerId]: key } (memory only, read when calling Duncan). */
     lentKeys: useCallback(() => sessionRef.current?.lentKeys() || {}, [])
   };
@@ -131,7 +137,7 @@ async function identityFor(code, name) {
 
 /** A player's end: enter the room `code` as `name` (hostPrint: the host's fingerprint from the link). */
 export function useGuestRoom({ code, name, kind, hostPrint = '' }) {
-  const [state, setState] = useState({ status: 'connecting', error: null, hostId: null, hostOnline: false, view: {}, notices: [], lending: { ready: false, lent: 0, sending: false, mine: [] } });
+  const [state, setState] = useState({ status: 'connecting', error: null, hostId: null, hostOnline: false, view: {}, notices: [], whispers: null, lending: { ready: false, lent: 0, sending: false, mine: [] } });
   const [playerId, setPlayerId] = useState(null);
   const sessionRef = useRef(null);
 

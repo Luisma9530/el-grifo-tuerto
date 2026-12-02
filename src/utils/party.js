@@ -97,7 +97,8 @@ export function createParty(characters, { gold = null } = {}) {
 /**
  * The party of a campaign saved by any version. Older campaigns have a single
  * `character`: they become a party of one with that hero's gold as the purse.
- * Returns null when there is no character at all.
+ * Returns null when there is no character at all (but a campaign with a human DM
+ * may have an empty party until the players create theirs).
  */
 export function normalizeParty(campaign) {
   const saved = campaign?.party;
@@ -110,6 +111,11 @@ export function normalizeParty(campaign) {
     // who knows whom (older saves: those who are together now)
     const party = normalizeSplit({ members, activeId, gold: roundCoins(Math.max(0, Number(saved.gold) || 0)) }, saved);
     return meetCurrent(withColors({ ...party, acquaintances: cleanAcquaintances(saved.acquaintances, members.map(m => m.id)) }));
+  }
+  // A campaign with a human DM starts with nobody: the players create their characters
+  // when they come in (see dmTable.js)
+  if (campaign?.dmTable?.enabled === true && saved && Array.isArray(saved.members) && !campaign?.character) {
+    return { members: [], activeId: null, gold: roundCoins(Math.max(0, Number(saved.gold) || 0)), acquaintances: [] };
   }
   const character = campaign?.character;
   if (!character || typeof character !== 'object') return null;
