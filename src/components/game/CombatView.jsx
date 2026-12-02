@@ -3,7 +3,9 @@ import { FlaskConical, Footprints, Shield, Skull, Swords, Wand2, Heart, Flag, Ha
 import { attackOptions, damageLabel, rageBonus } from '../../utils/combat';
 import { spellRows, spellSummary } from '../../utils/spellcasting';
 import { formatModifier } from '../../utils/characterBuilder';
-import { activeEnemies, isPlayerTurn, escapableCondition, escapeBonus, currentHeroUid, concentrationOf, openingPending, OFFENSIVE_KINDS, mapChoices } from '../../utils/encounter';
+import { activeEnemies, isPlayerTurn, escapableCondition, escapeBonus, currentHeroUid, concentrationOf, openingPending, OFFENSIVE_KINDS, mapChoices, areaSpellOf, areaPreview } from '../../utils/encounter';
+import { rangeCells, describeArea, needsAim } from '../../utils/battleAreas';
+import { positionOf } from '../../utils/battlemap';
 import BattleMap from './BattleMap';
 import { speedZeroReason, conditionName } from '../../utils/conditions';
 import ConditionBadges from './ConditionBadges';
@@ -19,7 +21,7 @@ const LOG_COLORS = {
   condition: 'text-fuchsia-300', conditionEnd: 'text-teal-300', herodown: 'text-red-300 font-semibold',
   surprise: 'text-orange-300 font-semibold', opening: 'text-yellow-200 font-semibold',
   tactic: 'text-orange-200/80 italic', enemyHeal: 'text-rose-300', enemySpell: 'text-red-300 font-semibold',
-  move: 'text-stone-500'
+  move: 'text-stone-500', flee: 'text-amber-200 font-semibold'
 };
 
 const ACTION_TABS = [
@@ -196,6 +198,25 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
   const reachOf = choices && targetUid ? choices.inReach[targetUid] : null;
   const outOfReach = optionId => Boolean(choices) && !opening && Boolean(targetUid) && !(reachOf?.optionIds || []).includes(optionId);
   const canMove = playerTurn && !opening && Boolean(choices?.left) && !stuck;
+  // Aiming a spell with an area on the board: { spellId, at } until the player casts or cancels it
+  const [aiming, setAiming] = useState(null);
+  const aimKey = `${encounter.round}:${encounter.turn}:${turnUid}:${actionUsed}`;
+  const [aimFor, setAimFor] = useState(aimKey);
+  if (aimFor !== aimKey) { setAimFor(aimKey); setAiming(null); }
+  const areaOf = spell => (hasMap && !opening ? areaSpellOf(character, spell.id) : null);
+  const preview = aiming && canAct ? areaPreview(encounter, heroes, turnUid, aiming.spellId, aiming.at) : null;
+  const aimingSpell = aiming ? spells.find(s => s.id === aiming.spellId) : null;
+  const startAim = spell => {
+    const area = areaOf(spell);
+    // Spells that come out of the caster start pointing at the target; the rest wait for a square
+    const target = targetUid ? positionOf(encounter.map, targetUid) : null;
+    setAiming({ spellId: spell.id, at: needsAim(area) && target ? { x: target.x, y: target.y } : null });
+  };
+  const castAimed = () => {
+    if (!preview?.ok) return;
+    onAction({ type: 'spell', spellId: aiming.spellId, ...(aiming.at ? { area: aiming.at } : {}), targetUid: preview.uids.find(u => living.some(e => e.uid === u)) || targetUid });
+    setAiming(null);
+  };
 
   return (
     <div className="h-full flex flex-col bg-[radial-gradient(ellipse_at_top,_#1d1018_0%,_#0b0a0e_100%)]">
@@ -235,7 +256,29 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
             onSelectTarget={setTargetUid}
             onMove={canMove ? to => onAction({ type: 'move', to }) : null}
             nameOf={nameOf}
+            aim={aiming && canAct ? {
+              range: rangeCells(encounter.map, preview?.area || areaOf(aimingSpell || {}), positionOf(encounter.map, turnUid)),
+              cells: preview?.ok ? preview.cells : null,
+              at: aiming.at,
+              onAim: cell => setAiming(a => ({ ...a, at: cell }))
+            } : null}
           />
+        )}
+        {aiming && canAct && aimingSpell && (
+          <div className="max-w-[28rem] mx-auto rounded-lg border border-orange-500/50 bg-orange-950/30 p-2 space-y-1.5" role="status">
+            <p className="text-xs text-orange-100">
+              <strong>{aimingSpell.name}</strong> ({describeArea(areaOf(aimingSpell))}):{' '}
+              {needsAim(areaOf(aimingSpell)) ? 'toca la casilla donde apuntarla. ' : ''}
+              {preview?.ok
+                ? (preview.uids.length ? `Alcanza a ${preview.uids.map(nameOf).join(', ')}.` : 'No alcanzaría a nadie.')
+                : preview?.error || ''}
+              {preview?.ok && preview.allies.length > 0 && <span className="text-red-300 font-semibold"> ¡Cuidado: también a {preview.allies.map(nameOf).join(', ')}!</span>}
+            </p>
+            <div className="flex gap-2">
+              <button disabled={!preview?.ok} onClick={castAimed} className="px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 text-stone-950 text-xs font-bold disabled:opacity-40">Lanzar aquí</button>
+              <button onClick={() => setAiming(null)} className="px-3 py-1 rounded-lg border border-stone-600 text-stone-300 text-xs">Cancelar</button>
+            </div>
+          </div>
         )}
 
         {/* Enemies */}
@@ -392,11 +435,11 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
               {tab === 'spells' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   {spells.map(spell => (
-                    <button key={spell.id} disabled={!canAct || (['attack', 'save', 'auto'].includes(spell.kind) && !targetUid)}
-                      onClick={() => (spell.kind === 'heal' ? actOnAlly : act)({ type: 'spell', spellId: spell.id })}
+                    <button key={spell.id} disabled={!canAct || (['attack', 'save', 'auto'].includes(spell.kind) && !targetUid && !areaOf(spell))}
+                      onClick={() => (areaOf(spell) ? startAim(spell) : (spell.kind === 'heal' ? actOnAlly : act)({ type: 'spell', spellId: spell.id }))}
                       className={`text-left p-2 rounded-lg bg-[#17121f] border hover:border-purple-500/60 disabled:opacity-40 ${suggested('spell', spell.id) ? 'border-yellow-500/70 ring-1 ring-yellow-500/40' : 'border-stone-800'}`}>
                       <span className="block text-xs font-semibold text-purple-100">{spell.name} <span className="text-stone-500 font-normal">· {spell.level === 0 ? 'truco' : `nivel ${spell.level}`}</span></span>
-                      <span className="block text-[10px] font-mono text-stone-400">{spellSummary(spell)}</span>
+                      <span className="block text-[10px] font-mono text-stone-400">{spellSummary(spell)}{areaOf(spell) ? ` · ${describeArea(areaOf(spell))}` : ''}</span>
                     </button>
                   ))}
                 </div>
@@ -439,6 +482,12 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
                         className="text-left p-2 rounded-lg bg-[#141618] border border-stone-800 hover:border-teal-600/60 disabled:opacity-40 flex items-center gap-2">
                         <Undo2 className="w-4 h-4 text-teal-300" />
                         <span className="text-xs text-stone-100">Retirada <span className="text-stone-500">· alejarte sin ataques de oportunidad · gasta tu acción</span></span>
+                      </button>
+                      <button disabled={!playerTurn || opening || !choices?.canLeave || Boolean(stuck)} onClick={() => onAction({ type: 'leave' })}
+                        title={choices?.canLeave ? 'Sales del combate por el borde: los enemigos a tu lado pueden atacarte al irte' : 'Tienes que estar en el borde del tablero y que te quede movimiento'}
+                        className="text-left p-2 rounded-lg bg-[#1c1614] border border-stone-800 hover:border-amber-600/60 disabled:opacity-40 flex items-center gap-2">
+                        <Footprints className="w-4 h-4 text-amber-300" />
+                        <span className="text-xs text-stone-100">Salir del tablero <span className="text-stone-500">· {choices?.canLeave ? 'huyes por el borde (con ataques de oportunidad)' : 'ponte en el borde con movimiento'}</span></span>
                       </button>
                     </>
                   )}

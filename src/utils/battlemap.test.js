@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   createBattleMap, normalizeBattleMap, terrainFor, distance, movementOptions, provokedAlong, flankingAlly,
   attackGeometry, optionRange, monsterActionRange, monsterReach, adjacentHostiles, placeNextTo, distanceField,
-  cellKey, positionOf, MAP_SIZE, SURPRISE_SHIFT, OBSTACLES, TERRAINS, squaresOf
+  cellKey, positionOf, MAP_SIZE, SURPRISE_SHIFT, OBSTACLES, TERRAINS, squaresOf, squaresForSize, tokenAt, footprint,
+  pathCost, DIFFICULT, coverOf, coverBonus, onEdge
 } from './battlemap';
 import { getWeapon } from './equipment';
 import { getMonster } from './bestiary';
@@ -175,5 +176,124 @@ describe('reach, range, flanking', () => {
     expect(monsterActionRange(ogre, { kind: 'ranged', name: 'Arco Largo' })).toEqual({ reach: 0, normal: 30, long: 120 });
     expect(monsterActionRange(ogre, { kind: 'ranged', name: 'Jabalina' })).toEqual({ reach: 0, normal: 6, long: 24 });
     expect(monsterActionRange(ogre, { kind: 'save', name: 'Aliento' }).long).toBe(6);
+  });
+});
+
+describe('phase 2: size, difficult terrain, cover, edges', () => {
+  const sized = (tokens, obstacles = [], size = 8, difficult = []) => {
+    const map = board({}, obstacles, size);
+    map.difficult = difficult.map(([x, y]) => ({ x, y, kind: 'mud' }));
+    map.tokens = Object.fromEntries(Object.entries(tokens).map(([uid, [x, y, side, n]]) => [uid, { x, y, side, ...(n > 1 ? { size: n } : {}) }]));
+    return map;
+  };
+
+  it('a big creature fills several squares: distance, adjacency and the squares it covers', () => {
+    expect(squaresForSize('Grande')).toBe(2);
+    expect(squaresForSize('Enorme')).toBe(3);
+    expect(squaresForSize('Gargantuesco')).toBe(4);
+    expect(squaresForSize('Mediano')).toBe(1);
+    const map = sized({ ogre: [2, 2, 'enemy', 2], a: [4, 3, 'hero'], b: [6, 3, 'hero'] });
+    expect(positionOf(map, 'ogre')).toEqual({ x: 2, y: 2, size: 2 });
+    expect(distance(positionOf(map, 'ogre'), positionOf(map, 'a'))).toBe(1);
+    expect(distance(positionOf(map, 'ogre'), positionOf(map, 'b'))).toBe(3);
+    expect(tokenAt(map, { x: 3, y: 3 })).toBe('ogre');
+    expect(footprint(positionOf(map, 'ogre'))).toHaveLength(4);
+    expect(adjacentHostiles(map, 'a')).toEqual(['ogre']);
+  });
+
+  it('a big creature needs room: it does not fit through a one-square gap', () => {
+    // A wall across row 3 with a single gap at x = 3
+    const wall = [0, 1, 2, 4, 5, 6, 7].map(x => [x, 3]);
+    const map = sized({ ogre: [2, 0, 'enemy', 2], a: [3, 1, 'hero'] }, wall);
+    const big = movementOptions(map, 'ogre', { steps: 8 });
+    expect([...big.values()].some(o => o.cell.y > 3)).toBe(false);
+    const small = movementOptions(map, 'a', { steps: 8 });
+    expect(small.has('3,6')).toBe(true);
+    // Its options carry its size
+    expect(big.get('0,0').cell).toEqual({ x: 0, y: 0, size: 2 });
+  });
+
+  it('difficult terrain costs twice the movement, also for the distance field', () => {
+    const map = sized({ a: [0, 0, 'hero'] }, [], 8, [[1, 0], [2, 0]]);
+    const opts = movementOptions(map, 'a', { steps: 4 });
+    expect(opts.get('1,0').steps).toBe(2);
+    // Going round the mud is cheaper than through it
+    expect(opts.get('3,0').steps).toBe(3);
+    expect(pathCost(map, [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }])).toBe(4);
+    const field = distanceField(map, c => c.x === 0 && c.y === 0);
+    expect(field.at({ x: 1, y: 0 })).toBe(1);
+    expect(field.at({ x: 2, y: 1 })).toBe(2);
+  });
+
+  it('boards get difficult terrain from the place, never on an obstacle; old boards load without it', () => {
+    const map = createBattleMap({ heroUids: ['a'], enemyUids: ['e'], terrain: 'cave', seed: 4 });
+    expect(map.v).toBe(2);
+    expect(map.difficult.length).toBeGreaterThan(0);
+    map.difficult.forEach(d => expect(['rubble', 'water']).toContain(d.kind));
+    const rocks = new Set(map.obstacles.map(cellKey));
+    expect(map.difficult.some(d => rocks.has(cellKey(d)))).toBe(false);
+    expect(Object.keys(DIFFICULT)).toEqual(expect.arrayContaining(['mud', 'rubble', 'undergrowth']));
+    const old = normalizeBattleMap(board({ a: [1, 7, 'hero'] }), { heroUids: ['a'] });
+    expect(old.difficult).toEqual([]);
+  });
+
+  it('places big creatures with room for all their squares', () => {
+    const map = createBattleMap({ heroUids: ['a', 'b'], enemyUids: ['troll', 'g'], terrain: 'forest', seed: 3, sizes: { troll: 2 } });
+    const t = map.tokens.troll;
+    expect(t.size).toBe(2);
+    const rocks = new Set(map.obstacles.map(cellKey));
+    footprint(positionOf(map, 'troll')).forEach(c => {
+      expect(rocks.has(cellKey(c))).toBe(false);
+      expect(tokenAt(map, c)).toBe('troll');
+    });
+    const kept = normalizeBattleMap(map, { heroUids: ['a', 'b'], enemyUids: ['troll', 'g'], sizes: { troll: 2 } });
+    expect(kept.tokens.troll).toEqual(t);
+  });
+
+  it('cover: tall obstacles block lines (half, three-quarters, total), low ones give half at most', () => {
+    // A wall right between them: total cover
+    const wall = sized({ a: [0, 3, 'hero'], e: [4, 3, 'enemy'] }, [[2, 2], [2, 3], [2, 4]]);
+    expect(coverOf(wall, 'a', 'e')).toBe('total');
+    const blocked = attackGeometry(wall, 'a', 'e', { reach: 0, normal: 16, long: 64 });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toContain('cobertura total');
+    // One rock next to the target, on the way: some lines blocked
+    const rock = sized({ a: [0, 3, 'hero'], e: [4, 3, 'enemy'] }, [[3, 3]]);
+    expect(['half', 'threeQuarters']).toContain(coverOf(rock, 'a', 'e'));
+    const geo = attackGeometry(rock, 'a', 'e', { reach: 0, normal: 16, long: 64 });
+    expect(geo.ok).toBe(true);
+    expect(geo.cover).toBe(coverOf(rock, 'a', 'e'));
+    // A rock off the line: nothing
+    expect(coverOf(sized({ a: [0, 3, 'hero'], e: [4, 3, 'enemy'] }, [[2, 6]]), 'a', 'e')).toBeNull();
+    // A table (low): half cover, never more
+    const table = sized({ a: [0, 3, 'hero'], e: [4, 3, 'enemy'] }, [[2, 2], [2, 3], [2, 4]]);
+    table.obstacles = table.obstacles.map(o => ({ ...o, kind: 'table' }));
+    expect(OBSTACLES.table.low).toBe(true);
+    expect(coverOf(table, 'a', 'e')).toBe('half');
+    // Creatures in between never give cover
+    expect(coverOf(sized({ a: [0, 3, 'hero'], b: [2, 3, 'hero'], e: [4, 3, 'enemy'] }), 'a', 'e')).toBeNull();
+    expect(coverBonus('half')).toBe(2);
+    expect(coverBonus('threeQuarters')).toBe(5);
+  });
+
+  it('flanking a big creature: both next to it, on opposite sides', () => {
+    const map = sized({ ogre: [3, 3, 'enemy', 2], a: [2, 3, 'hero'], b: [5, 4, 'hero'], c: [3, 2, 'hero'] });
+    expect(flankingAlly(map, 'a', 'ogre')).toBe('b');
+    expect(flankingAlly(map, 'c', 'ogre')).toBeNull();
+  });
+
+  it('monsters reach as far as their stat block says (Troll 3 m, Stone Giant 4,5 m)', () => {
+    expect(monsterReach(getMonster('troll'))).toBe(2);
+    expect(monsterReach(getMonster('stoneGiant'))).toBe(3);
+    expect(monsterReach(getMonster('goblinWarrior'))).toBe(1);
+    const chuul = getMonster('chuul');
+    expect(monsterActionRange(chuul, chuul.actions.find(a => a.kind === 'melee')).reach).toBe(2);
+  });
+
+  it('edges: where a creature can leave the board', () => {
+    const map = sized({ a: [0, 3, 'hero'], b: [3, 3, 'hero'], ogre: [6, 6, 'enemy', 2] });
+    expect(onEdge(map, positionOf(map, 'a'))).toBe(true);
+    expect(onEdge(map, positionOf(map, 'b'))).toBe(false);
+    expect(onEdge(map, positionOf(map, 'ogre'))).toBe(true);
   });
 });

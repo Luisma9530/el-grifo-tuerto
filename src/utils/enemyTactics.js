@@ -34,6 +34,11 @@
 //   - Targets (scoreTargets with `geo`): bestial minds go for the hero closest on
 //     the board; melee creatures prefer a hero they can reach this turn (and the
 //     nearer the better); ranged ones mind the distance a little.
+//   - Phase 2: it avoids ending its move in, or walking through, a lasting zone
+//     that would hurt it when another way does (`danger`), a shooter looks for a square where
+//     obstacles give it cover from its target (and never one where the target
+//     has total cover), and big creatures and difficult terrain are handled by
+//     movementOptions (battlemap.js).
 //   Without a map (older fights): a creature that shoots from afar uses its ranged
 //   attack unless its target is prone and it has a melee attack, and one engaged
 //   in melee by a hero (engagedWith) "steps back" before it shoots (only logged).
@@ -44,6 +49,10 @@
 // HP or less — as a Bonus Action when the spell allows it; an area spell when two
 // or more heroes would be caught and it is worth more than its attacks; a control
 // spell on the most dangerous hero that isn't already held. Otherwise it attacks.
+// On the battle map an area spell is aimed (battleAreas.bestAreaAim) where it
+// catches the most heroes, each ally caught counting AREA_ALLY_COST heroes
+// against it, and never where it catches more than one ally per two heroes
+// (it doesn't mind its allies with Spirit Guardians, which spares them).
 //
 // Morale (canPanic): undead and constructs never flee or surrender, nor do
 // `fearless` creatures. The checks themselves (half HP, a quarter HP, the leader
@@ -52,7 +61,8 @@
 import { monsterSpells } from '../data/monsterSpells';
 import { parseDice } from './spellcasting';
 import { hasCondition, isIncapacitated, conditionsOf } from './conditions';
-import { positionOf, distance, movementOptions, distanceField } from './battlemap';
+import { positionOf, distance, movementOptions, distanceField, coverBetween, flankingAlly, footprint, cellKey } from './battlemap';
+import { spellArea, bestAreaAim } from './battleAreas';
 
 const heroId = hero => hero?.id || 'player';
 const hpOf = c => Math.max(0, Number(c?.hp) || 0);
@@ -277,19 +287,27 @@ export function bestMeleeAction(enemy) {
 /** What an opportunity attack costs in a move plan (so it avoids them when it can). */
 export const PROVOKE_COST = 40;
 const FLANK_BONUS = 25;
+/** Ending its move in a zone that would hurt it. */
+export const DANGER_COST = 30;
+/** A shooter's own cover from its target (half / three-quarters), and the target's cover from it. */
+const OWN_COVER = { half: 5, threeQuarters: 9 };
+const TARGET_COVER = { half: 3, threeQuarters: 6 };
+/** An ally caught in its own area counts this many heroes against it. */
+export const AREA_ALLY_COST = 1.5;
 
 /**
  * Where a creature moves this turn on the battle map (see the top of the file).
  * @param map  the battle map
  * @param {{ uid, targetUid, want: 'approach'|'keepAway', speed, reach, shot?: { normal, long } | null,
- *           threats: { uid, cell, reach }[], canAct: (uid) => boolean }} o
+ *           threats: { uid, cell, reach }[], canAct: (uid) => boolean, danger?: Set<string> }} o
+ *   danger: squares of lasting zones that would hurt it (cell keys)
  *   reach: squares it must be within to attack in melee (or use its abilities)
  *   shot: the range of its ranged attack (keepAway: required; approach: lets it shoot when it can't reach)
  * @returns {{ path: {x,y}[] | null, to, targetUid, reason: 'stay'|'approach'|'flank'|'dash'|'stepBack'|'reposition'|'closer',
  *             dash: boolean, shoot: boolean, provokes: string[] }}
  *   dash: it runs and has no action left; shoot: it can't reach and shoots instead
  */
-export function planEnemyMove(map, { uid, targetUid, want, speed, reach = 1, shot = null, threats = [], canAct = () => true }) {
+export function planEnemyMove(map, { uid, targetUid, want, speed, reach = 1, shot = null, threats = [], canAct = () => true, danger = null }) {
   const here = positionOf(map, uid);
   const target = positionOf(map, targetUid);
   const stay = { path: null, to: here, targetUid, reason: 'stay', dash: false, shoot: false, provokes: [] };
@@ -298,20 +316,23 @@ export function planEnemyMove(map, { uid, targetUid, want, speed, reach = 1, sho
   const options = [...movementOptions(map, uid, { steps: speed, threats, canPass: passable }).values()];
   const result = (o, reason, extra = {}) => (o.steps ? { path: o.path, to: o.cell, targetUid, reason, dash: false, shoot: false, provokes: o.provokes, ...extra } : { ...stay, ...extra });
   const heroes = Object.entries(map.tokens).filter(([u, t]) => t.side !== map.tokens[uid]?.side && canAct(u)).map(([, t]) => t);
-  const flanks = cell => {
-    if (distance(cell, target) !== 1) return false;
-    const opposite = { x: 2 * target.x - cell.x, y: 2 * target.y - cell.y };
-    const ally = Object.entries(map.tokens).find(([u, t]) => u !== uid && t.x === opposite.x && t.y === opposite.y);
-    return Boolean(ally) && ally[1].side === map.tokens[uid].side && canAct(ally[0]);
-  };
+  const flanks = cell => Boolean(flankingAlly(map, uid, targetUid, canAct, cell));
+  const inDanger = cell => footprint(cell).some(c => danger.has(cellKey(c)));
+  // Ending in a zone hurts; walking through one hurts too (it enters it), a little less to weigh
+  const risky = o => (!danger || !danger.size ? 0 : inDanger(o.cell) ? DANGER_COST : (o.path || []).slice(1).some(inDanger) ? DANGER_COST * 0.7 : 0);
 
   if (want === 'keepAway' && shot) {
     const scoreOf = o => {
       const d = distance(o.cell, target);
       if (d > shot.long) return -Infinity;
+      // It must see its target; cover from it is a bonus
+      const theirs = coverBetween(map, o.cell, target);
+      if (theirs === 'total') return -Infinity;
+      const mine = coverBetween(map, target, o.cell);
       const nearest = Math.min(...heroes.map(h => distance(o.cell, h)));
       return (nearest <= 1 ? -60 : 0) + (d <= shot.normal ? 30 : 0) - PROVOKE_COST * o.provokes.length
-        + 2 * Math.min(4, nearest - 1) + (o.steps === 0 ? 3 : 0) - 0.2 * o.steps;
+        + 2 * Math.min(4, nearest - 1) + (o.steps === 0 ? 3 : 0) - 0.2 * o.steps
+        + (OWN_COVER[mine] || 0) - (TARGET_COVER[theirs] || 0) - risky(o);
     };
     const best = options.map(o => ({ o, s: scoreOf(o) })).sort((a, b) => b.s - a.s)[0];
     if (best && best.s > -Infinity) {
@@ -325,7 +346,7 @@ export function planEnemyMove(map, { uid, targetUid, want, speed, reach = 1, sho
   // Approach: a square from which it reaches the target
   const inReach = options.filter(o => distance(o.cell, target) <= reach);
   if (inReach.length) {
-    const scoreOf = o => -PROVOKE_COST * o.provokes.length + (flanks(o.cell) ? FLANK_BONUS : 0) - 0.5 * o.steps + (o.steps === 0 ? 2 : 0);
+    const scoreOf = o => -PROVOKE_COST * o.provokes.length + (flanks(o.cell) ? FLANK_BONUS : 0) - 0.5 * o.steps + (o.steps === 0 ? 2 : 0) - risky(o);
     const best = inReach.map(o => ({ o, s: scoreOf(o) })).sort((a, b) => b.s - a.s)[0].o;
     return result(best, flanks(best.cell) && best.steps ? 'flank' : 'approach');
   }
@@ -342,7 +363,7 @@ export function planEnemyMove(map, { uid, targetUid, want, speed, reach = 1, sho
 
 /** The option that leaves it closest (walking) to being within `within` squares of the target. */
 function closer(map, uid, options, target, within, result, reason) {
-  const field = distanceField(map, c => distance(c, target) <= within);
+  const field = distanceField(map, c => distance(c, target) <= within, { size: map.tokens[uid]?.size || 1 });
   const far = o => field.at(o.cell);
   const best = [...options].sort((a, b) => far(a) - far(b) || a.provokes.length - b.provokes.length || a.steps - b.steps)[0];
   return best ? result(best, reason) : result({ steps: 0 }, reason);
@@ -362,6 +383,28 @@ export function describeMove(name, plan, stopped, targetName) {
   const text = texts[plan.reason];
   if (!text) return null;
   return stopped ? text.replace(/\.$/, ', pero no puede seguir.') : text;
+}
+
+/**
+ * Where a creature aims an area spell on the map (see the top of the file):
+ * { aim, uids, heroes, score } or null when no square catches two heroes.
+ */
+export function aimArea(encounter, enemy, spell, candidates) {
+  const area = spellArea(spell.id);
+  const map = encounter?.map;
+  if (!area || !map) return null;
+  const heroSet = new Set(candidates);
+  const enemies = new Set((encounter.enemies || []).filter(e => e.status === 'active').map(e => e.uid));
+  const spared = area.spares === 'allies';
+  let caught = 0;
+  const best = bestAreaAim(map, area, enemy.uid, uids => {
+    const heroes = uids.filter(u => heroSet.has(u)).length;
+    const allies = spared ? 0 : uids.filter(u => enemies.has(u)).length;
+    if (heroes < 2 || allies * 2 > heroes) return -Infinity;
+    return heroes - AREA_ALLY_COST * allies;
+  });
+  if (best) caught = best.uids.filter(u => heroSet.has(u)).length;
+  return best ? { aim: best.aim, uids: best.uids, heroes: caught, score: best.score } : null;
 }
 
 /** Uses left of each spell of a creature (`spellUses`, or the full count). */
@@ -399,8 +442,20 @@ export function planSpells(encounter, heroes, enemy, candidates) {
   const ranked = scoreTargets(encounter, heroes, enemy, candidates).sort((a, b) => b.score - a.score);
   const attackValue = turnDamage(enemy) * 0.6;
 
+  // Area on the battle map: aimed where it catches the most heroes and few allies
+  const me = encounter?.map && positionOf(encounter.map, enemy.uid);
+  if (me) {
+    const aimed = ready.filter(s => s.kind === 'area' && spellArea(s.id))
+      .map(s => ({ spell: s, best: aimArea(encounter, enemy, s, candidates) }))
+      .filter(o => o.best && average(o.spell.damage) * o.best.heroes * 0.75 >= attackValue)
+      .sort((a, b) => average(b.spell.damage) * b.best.score - average(a.spell.damage) * a.best.score);
+    if (aimed.length) {
+      const { spell, best } = aimed[0];
+      return { ...plan, action: { spell, dc: book.dc, targetUids: best.uids.filter(u => candidates.includes(u)), aim: best.aim } };
+    }
+  }
   // Area: two or more heroes caught, and it is worth more than its attacks
-  const areas = ready.filter(s => s.kind === 'area')
+  const areas = ready.filter(s => s.kind === 'area' && !(me && spellArea(s.id)))
     .map(s => ({ spell: s, caught: Math.min(candidates.length, s.maxTargets || candidates.length) }))
     .filter(o => o.caught >= 2 && average(o.spell.damage) * o.caught * 0.75 >= attackValue)
     .sort((a, b) => average(b.spell.damage) * b.caught - average(a.spell.damage) * a.caught);

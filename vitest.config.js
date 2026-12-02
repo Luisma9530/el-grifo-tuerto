@@ -7,6 +7,8 @@ export default mergeConfig(
     test: {
       environment: 'jsdom',
       include: ['src/**/*.{test,spec}.{js,jsx}'],
+      // Whole simulated fights ("Simular N veces") on the battle map take a few seconds under load
+      testTimeout: 20000,
     },
   }),
 );

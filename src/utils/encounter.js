@@ -47,6 +47,18 @@
 // ally needs to stand next to them. With a map the hero's turn stays open while
 // they still have movement (they end it themselves). Without a map (older tests,
 // fights saved before it existed and not loaded yet) everything works as before.
+//
+// Phase 2 of the map: big creatures fill 2×2 to 4×4 squares and monsters use
+// the reach of their stat block; difficult terrain costs twice the movement;
+// obstacles give cover (+2 / +5 to AC and Dexterity saves, total cover: no
+// target); a spell with an area (battleAreas.js) is aimed at a square
+// (`action.area`, or the target's square) and catches every creature inside,
+// allies included; a lasting one leaves a zone (`encounter.zones`) that hurts
+// whoever enters it for the first time on a turn or ends a turn in it (once per
+// turn per creature, `encounter.zoneHits`) while the caster concentrates (an enemy's lasts
+// 10 rounds or until it falls). A hero on an edge square can leave the board
+// ({ type: 'leave' }, opportunity attacks as usual): they are out of the fight
+// (`encounter.escaped`), and when nobody else is left standing it ends as a flight.
 
 import { resolveAttack, attackOptions } from './combat';
 import { castSpell, parseDice, spellRows } from './spellcasting';
@@ -67,8 +79,10 @@ import {
 import {
   createBattleMap, normalizeBattleMap, removeToken, moveToken, placeNextTo, positionOf, distance, movementOptions,
   optionRange, monsterActionRange, monsterReach, attackGeometry, squaresOf, cellKey, hashSeed, inBounds, distanceField,
-  TERRAINS, SQUARE_M
+  TERRAINS, SQUARE_M, squaresForSize, coverBetween, coverBonus, COVER, onEdge, pathCost
 } from './battlemap';
+import { spellArea, areaCells, creaturesInArea, describeArea, zonesOn, dangerCells } from './battleAreas';
+import { SPELL_RANGES, DEFAULT_SPELL_RANGE_M, IGNORES_COVER, TOUCH_HEALS } from '../data/spellAreas';
 
 const mod = score => Math.floor(((Number(score) || 10) - 10) / 2);
 /** "14+3" or "7−2" */
@@ -263,7 +277,8 @@ export function createEncounter(groups, party, rollDie, { surprise = null, openi
       enemyUids: enemies.map(e => e.uid),
       terrain: battlefield.terrain,
       seed: Number.isFinite(battlefield.seed) ? battlefield.seed : hashSeed([...heroes.map(heroUid), ...enemies.map(e => e.uid)].join('|')),
-      surprise: caught.uids.length ? caught.side : null
+      surprise: caught.uids.length ? caught.side : null,
+      sizes: sizesOf(enemies)
     });
     encounter.log.push({ round: 1, kind: 'info', text: `🗺️ Se lucha en un tablero de ${encounter.map.size}×${encounter.map.size} casillas (${TERRAINS[encounter.map.terrain].name.toLowerCase()}).` });
   }
@@ -556,6 +571,12 @@ const overcomeXp = (encounter, includeRouted = true) => encounter.enemies
 // The battle map (see battlemap.js and the top of this file)
 // ---------------------------------------------------------------------------
 
+/** Squares on a side of the big creatures of a fight ({ uid: n }, for the board). */
+const sizesOf = enemies => Object.fromEntries((enemies || []).map(e => [e.uid, squaresForSize(e.size)]).filter(([, n]) => n > 1));
+
+/** Heroes who left the board (they are out of this fight). */
+export const escapedFrom = encounter => encounter?.escaped || [];
+
 /** Creatures that can still act: they flank, threaten and make opportunity attacks. */
 export const canActIn = (encounter, heroes) => uid => {
   if (isHeroUid(heroes, uid)) {
@@ -607,12 +628,21 @@ function heroActionRange(hero, action) {
   }
   if (action.type === 'spell') {
     const spell = spellRows(hero).find(s => s.id === action.spellId);
-    if (!spell || spell.kind !== 'attack') return null;
-    // Touch spells need to be next to the target; the rest reach across the board (spell ranges come with phase 2)
-    return TOUCH_SPELLS.includes(action.spellId) ? { reach: 1, normal: 0, long: 0 } : { reach: 0, normal: 99, long: 99 };
+    if (!spell || !OFFENSIVE_KINDS.includes(spell.kind)) return null;
+    return spellRange(action.spellId);
   }
   return null;
 }
+
+/** Reach of a single-target spell: touch spells need to be next to the target, the rest their range (data/spellAreas.js). */
+export function spellRange(spellId) {
+  if (TOUCH_SPELLS.includes(spellId)) return { reach: 1, normal: 0, long: 0 };
+  const squares = squaresOf(SPELL_RANGES[spellId] || DEFAULT_SPELL_RANGE_M);
+  return { reach: 0, normal: squares, long: squares };
+}
+
+/** "(media cobertura: +2 CA)" for a log line ('' without cover). */
+const coverText = (cover, what = 'CA') => (cover && COVER[cover]?.bonus ? ` (${COVER[cover].name}: +${COVER[cover].bonus} ${what})` : '');
 
 /** What the map says about a hero's attack on `target` (always ok without a map or a range). */
 export function heroActionGeometry(encounter, heroes, uid, action, target) {
@@ -677,6 +707,12 @@ function walkPath(encounter, heroes, uid, path, threats, rollDie) {
       ({ encounter: next, heroes: hs } = opportunityAttack(next, hs, t.uid, uid, rollDie));
       if (!stillMoving(next, hs, uid) || next.status !== 'active') return { encounter: next, heroes: hs, walked: i };
     }
+    // Stepping into a lasting zone: its save, once per turn
+    if ((next.zones || []).length && zonesEntered(next, uid, path[i], path[i + 1]).length) {
+      next = { ...next, map: moveToken(next.map, uid, path[i + 1]) };
+      ({ encounter: next, heroes: hs } = zoneEnter(next, hs, uid, path[i], path[i + 1], rollDie));
+      if (!stillMoving(next, hs, uid) || next.status !== 'active') return { encounter: next, heroes: hs, walked: i + 1 };
+    }
     at = i + 1;
   }
   return { encounter: { ...next, map: moveToken(next.map, uid, path[at]) }, heroes: hs, walked: at };
@@ -702,16 +738,53 @@ function heroMove(encounter, heroes, uid, to, rollDie) {
   let hs = heroes;
   let walked;
   ({ encounter: next, heroes: hs, walked } = walkPath(next, hs, uid, option.path, threats, rollDie));
-  if (next.move) next = { ...next, move: { ...next.move, left: Math.max(0, next.move.left - walked) } };
-  if (walked) next = pushLog(next, 'move', `${hero.name} se mueve ${metres(walked)}${walked < option.steps ? ' y no puede seguir' : ''}.`, { uid });
+  const spent = pathCost(encounter.map, option.path.slice(0, walked + 1));
+  if (next.move) next = { ...next, move: { ...next.move, left: Math.max(0, next.move.left - spent) } };
+  if (walked) {
+    const rough = spent > walked ? ' (por terreno difícil, le cuesta el doble)' : '';
+    next = pushLog(next, 'move', `${hero.name} se mueve ${metres(walked)}${rough}${walked < option.path.length - 1 ? ' y no puede seguir' : ''}.`, { uid });
+  }
   return { ok: true, encounter: next, heroes: hs };
+}
+
+/**
+ * The hero whose turn it is leaves the board from an edge square (see the top of
+ * the file): the threats around get their opportunity attacks, then the hero is
+ * out of the fight and their turn ends.
+ */
+function heroLeave(encounter, heroes, uid, rollDie) {
+  const move = turnMovement(encounter);
+  const hero = heroOf(heroes, uid);
+  if (!encounter.map) return { ok: false, error: 'Este combate no tiene tablero.' };
+  if (!move || move.uid !== uid) return { ok: false, error: 'No es tu turno.' };
+  const stuck = speedZeroReason(hero);
+  if (stuck) return { ok: false, error: `No puedes moverte: estás ${stuck.toLowerCase()}.` };
+  if (!move.left) return { ok: false, error: 'Ya no te queda movimiento para salir del tablero.' };
+  const at = positionOf(encounter.map, uid);
+  if (!onEdge(encounter.map, at)) return { ok: false, error: 'Para salir del combate tienes que estar en el borde del tablero.' };
+  let next = encounter;
+  let hs = heroes;
+  // Leaving the board leaves everyone's reach
+  const threats = move.disengaged ? [] : enemyThreats(encounter, heroes, uid).filter(t => distance(at, t.cell) <= t.reach);
+  for (const t of threats) {
+    if (!canActIn(next, hs)(t.uid)) continue;
+    ({ encounter: next, heroes: hs } = opportunityAttack(next, hs, t.uid, uid, rollDie));
+    if (!stillMoving(next, hs, uid) || next.status !== 'active') {
+      return { ok: true, encounter: pushLog(next, 'info', `${hero.name} no consigue salir del tablero.`, { uid }), heroes: hs, stopped: true };
+    }
+  }
+  next = { ...next, map: removeToken(next.map, uid), escaped: [...new Set([...escapedFrom(next), uid])], move: { ...next.move, left: 0 } };
+  next = pushLog(next, 'flee', `🏃 ${hero.name} sale por el borde del tablero y abandona el combate.`, { uid });
+  return { ok: true, encounter: next, heroes: hs, left: true };
 }
 
 /**
  * What the hero whose turn it is can do on the map now (for the combat view):
  * the cells they can move to (and whom each would provoke) and, for each enemy,
  * whether an attack option reaches it (skipped with `reach: false`). null without a map.
- * @returns {null | { left, cells: { x, y, steps, provokes: string[] }[], inReach: { [enemyUid]: { optionIds: string[], disadvantage: boolean, advantage: boolean } } }}
+ * @returns {null | { left, cells: { x, y, steps, provokes: string[] }[], canLeave: boolean,
+ *   inReach: { [enemyUid]: { optionIds: string[], disadvantage: boolean, advantage: boolean, cover } } }}
+ *   steps: movement it costs (difficult terrain counts twice); canLeave: on an edge square with movement left
  */
 export function mapChoices(encounter, party, { reach = true } = {}) {
   const heroes = asList(party);
@@ -734,11 +807,13 @@ export function mapChoices(encounter, party, { reach = true } = {}) {
       inReach[e.uid] = {
         optionIds: fits.map(x => x.o.id),
         disadvantage: fits.every(x => x.geo.disadvantage.length),
-        advantage: fits.some(x => x.geo.advantage.length)
+        advantage: fits.some(x => x.geo.advantage.length),
+        cover: fits[0].geo.cover || null
       };
     }
   });
-  return { left, cells, inReach, disengaged: Boolean(move?.disengaged), dashed: Boolean(move?.dashed) };
+  const canLeave = left > 0 && onEdge(encounter.map, positionOf(encounter.map, uid));
+  return { left, cells, inReach, disengaged: Boolean(move?.disengaged), dashed: Boolean(move?.dashed), canLeave };
 }
 
 /**
@@ -750,10 +825,12 @@ export function withBattleMap(encounter, { terrain = 'open', seed = null, heroes
   if (!encounter || typeof encounter !== 'object' || !Array.isArray(encounter.enemies) || !Array.isArray(encounter.order)) return encounter;
   const heroUids = Array.isArray(encounter.heroIds) ? encounter.heroIds : [PLAYER];
   const enemyUids = encounter.enemies.filter(e => e.status === 'active').map(e => e.uid);
-  const fixed = normalizeBattleMap(encounter.map, { heroUids, enemyUids });
+  const present = heroUids.filter(u => !(encounter.escaped || []).includes(u));
+  const sizes = sizesOf(encounter.enemies);
+  const fixed = normalizeBattleMap(encounter.map, { heroUids: present, enemyUids, sizes });
   if (fixed) return { ...encounter, map: fixed };
   if (encounter.status !== 'active') return encounter;
-  const map = createBattleMap({ heroUids, enemyUids, terrain, seed: Number.isFinite(seed) ? seed : hashSeed([...heroUids, ...enemyUids].join('|')) });
+  const map = createBattleMap({ heroUids: present, enemyUids, terrain, sizes, seed: Number.isFinite(seed) ? seed : hashSeed([...heroUids, ...enemyUids].join('|')) });
   // Saved in the middle of a hero's turn: that hero gets their whole movement
   const uid = openingPending(encounter) ? null : currentHeroUid(encounter);
   const hero = uid ? heroOf(asList(heroes), uid) : null;
@@ -769,6 +846,15 @@ export function withBattleMap(encounter, { terrain = 'open', seed = null, heroes
 
 function checkEnd(encounter, heroes) {
   if (encounter.status !== 'active') return encounter;
+  const gone = escapedFrom(encounter);
+  const present = heroes.filter(h => !gone.includes(heroUid(h)));
+  if (gone.length && present.every(isDown)) {
+    // Everybody still standing left the board: the fight ends as a flight
+    const xp = overcomeXp(encounter, false);
+    const fallen = present.length ? ' Vuelven a por los caídos cuando los enemigos se marchan.' : '';
+    const who = heroes.length === 1 ? `${heroes[0].name} ha escapado del combate.` : 'Los que seguían en pie han escapado del combate.';
+    return pushLog({ ...encounter, status: 'fled', xp }, 'end', `${who}${fallen}${xp ? ` +${xp} PX por los enemigos abatidos.` : ''}`);
+  }
   if (heroes.every(isDown)) {
     const text = heroes.length === 1
       ? `${heroes[0].name} cae inconsciente. El combate ha terminado.`
@@ -855,6 +941,7 @@ function endConcentration(encounter, heroes, uid, why) {
   const caster = heroOf(heroes, uid);
   let next = pushLog(setConcentration(encounter, uid, null), 'conditionEnd', `${caster?.name || 'Alguien'} pierde la concentración en ${conc.name}${why ? ` (${why})` : ''}.`);
   let hs = heroes;
+  next = expireZones(next, hs);
   allUids(next, hs, { activeOnly: false }).forEach(id => {
     const creature = creatureOf(next, hs, id);
     const { creature: freed, removed } = removeConditions(creature, c => c.concentration === conc.token);
@@ -1033,6 +1120,7 @@ function beginTurn(encounter, heroes, uid, rollDie) {
 function finishTurn(encounter, heroes, uid, rollDie) {
   let next = encounter;
   let hs = heroes;
+  ({ encounter: next, heroes: hs } = zoneTurnEnd(next, hs, uid, rollDie));
   ({ encounter: next, heroes: hs } = endOfTurnSaves(next, hs, uid, rollDie));
   ({ encounter: next, heroes: hs } = tickAll(next, hs, 'end', uid, rollDie));
   return cleanupSources(next, hs);
@@ -1219,13 +1307,15 @@ export const escapableCondition = character => {
  * (paralyzed, stunned, unconscious...) loses the turn whatever the action.
  * @param {object} action
  *   { type: 'attack', optionId, targetUid, raging? }   action
- *   { type: 'spell', spellId, targetUid? }             action (a healing spell may target an ally)
+ *   { type: 'spell', spellId, targetUid?, area? }      action (a healing spell may target an ally; area: { x, y } where
+ *                                                      an area spell is aimed on a map, the target's square by default)
  *   { type: 'equip', hands: { main, off } }            action (change what is in hand)
  *   { type: 'dodge' } | { type: 'flee' }               action (a successful flight gets the whole party out)
  *   { type: 'escape' }                                 action (break free of a grapple or restraint)
  *   { type: 'potion', itemId, targetUid? }             Bonus Action (targetUid: an ally, next to the hero on a map)
  *   { type: 'move', to: { x, y } }                     battle map: walk there (free, uses the movement left)
  *   { type: 'dash' } | { type: 'disengage' }           battle map: action (twice the movement / no opportunity attacks)
+ *   { type: 'leave' }                                  battle map: leave the board from an edge square (out of the fight)
  *   { type: 'endTurn' }                                end the turn now
  * @returns {{ ok: false, error } | { ok: true, encounter, heroes, character, animations }}
  *   character: the acting hero (or the only one)
@@ -1249,15 +1339,22 @@ export function playerAction(encounter, party, action, rollDie) {
     return endHeroTurn({ ...next, actionUsed: true }, hs, uid, rollDie, [], party);
   }
   const isBonus = action.type === 'potion';
-  const isMove = action.type === 'move';
+  const isMove = action.type === 'move' || action.type === 'leave';
   if (action.type === 'endTurn') return endHeroTurn(next, hs, uid, rollDie, [], party);
   if (isBonus && next.bonusUsed) return { ok: false, error: 'Ya has usado tu acción adicional este turno.' };
   if (!isBonus && !isMove && next.actionUsed) return { ok: false, error: `Ya has hecho tu acción este turno: ${next.map ? 'muévete, ' : ''}usa una poción o termina el turno.` };
-  const res = isMove ? heroMove(next, hs, uid, action.to, rollDie) : resolveHeroAction(next, hs, uid, action, rollDie);
+  const res = action.type === 'leave' ? heroLeave(next, hs, uid, rollDie)
+    : isMove ? heroMove(next, hs, uid, action.to, rollDie) : resolveHeroAction(next, hs, uid, action, rollDie);
   if (!res.ok) return res;
   ({ encounter: next, heroes: hs } = res);
   const animations = res.animations || [];
   if (res.finished) return done(next, hs, animations);
+  // Out of the board: the hero is out of the fight and the turn passes
+  if (res.left) {
+    next = checkEnd(next, hs);
+    if (next.status !== 'active') return done(next, hs, animations);
+    return endHeroTurn({ ...next, actionUsed: true }, hs, uid, rollDie, animations, party);
+  }
 
   if (!isBonus && !isMove) next = { ...next, actionUsed: true };
   next = checkEnd(next, hs);
@@ -1296,18 +1393,20 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     if (!target) return { ok: false, error: 'Elige un enemigo en pie.' };
     if (charmedBy) return { ok: false, error: `No puedes atacar a ${target.name}: estás encantado por esa criatura.` };
     if (!geo.ok) return { ok: false, error: geo.error };
-    const result = resolveAttack(me(), action.optionId, rollDie, { targetAC: target.ac, raging: action.raging, target, targetUid: target.uid, position });
+    const ac = target.ac + coverBonus(geo.cover);
+    const shield = coverText(geo.cover);
+    const result = resolveAttack(me(), action.optionId, rollDie, { targetAC: ac, raging: action.raging, target, targetUid: target.uid, position });
     if (!result.ok) return result;
     const { attack } = result;
     const how = describeMode({ mode: attack.mode, advantage: attack.advantage ? attack.advantage.split(', ') : [], disadvantage: attack.disadvantage ? attack.disadvantage.split(', ') : [] });
     attack.rolls.forEach((r, i) => {
       animations.push({
-        sides: 20, value: r.raw, modifier: r.total - r.raw, dc: target.ac, success: r.hit,
+        sides: 20, value: r.raw, modifier: r.total - r.raw, dc: ac, success: r.hit,
         label: `${attack.option.name} · ataque${attack.rolls.length > 1 ? ` ${i + 1}` : ''}`
       });
       const crit = r.crit ? (r.raw === 20 ? `¡crítico! ${r.damage.total} de daño` : `¡crítico automático! ${r.damage.total} de daño`) : null;
       next = pushLog(next, r.crit ? 'crit' : r.hit ? 'hit' : 'miss',
-        `${me().name} ataca a ${target.name} con ${attack.option.name.toLowerCase()}: ${r.dice.length > 1 ? `[${r.dice.join(', ')}] ` : ''}${withBonus(r.raw, r.total - r.raw)} = ${r.total} vs CA ${target.ac}${how} → ${crit || (r.hit ? `${r.damage.total} de daño` : r.fumble ? 'pifia' : 'falla')}.`);
+        `${me().name} ataca a ${target.name} con ${attack.option.name.toLowerCase()}: ${r.dice.length > 1 ? `[${r.dice.join(', ')}] ` : ''}${withBonus(r.raw, r.total - r.raw)} = ${r.total} vs CA ${ac}${shield}${how} → ${crit || (r.hit ? `${r.damage.total} de daño` : r.fumble ? 'pifia' : 'falla')}.`);
     });
     const damageDice = [
       ...attack.rolls.flatMap(r => r.damage?.dice.map(value => ({ sides: r.damage.sides, value })) || []),
@@ -1321,9 +1420,17 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     // A melee attack engages the creature (a ranged one or a caster will step back)
     if (!attack.ranged) next = updateEnemy(next, target.uid, { engagedBy: uid });
     ({ encounter: next, heroes: hs } = damageEnemy(next, hs, target.uid, attack.totalDamage, rollDie, uid));
+  } else if (action.type === 'spell' && next.map && areaSpellOf(me(), action.spellId)) {
+    return heroAreaSpell(next, hs, uid, action, target, rollDie);
   } else if (action.type === 'spell') {
     const effects = spellConditions(action.spellId);
     if (!geo.ok) return { ok: false, error: geo.error };
+    // A healing spell of touch on an ally: next to them on the board
+    if (next.map && ally && heroUid(ally) !== uid && TOUCH_HEALS.includes(action.spellId)
+      && distance(positionOf(next.map, uid), positionOf(next.map, heroUid(ally))) > 1) {
+      return { ok: false, error: `Este conjuro se lanza tocando: para curar a ${ally.name} tienes que estar a su lado. Acércate primero.` };
+    }
+    const ac = target ? target.ac + coverBonus(geo.cover) : 0;
     const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid, position });
     if (!result.ok) return result;
     const { cast } = result;
@@ -1347,7 +1454,7 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
 
     if (spell.kind === 'attack') {
       const { raw, total, isNat20, isNat1 } = cast.attack;
-      const hit = isNat20 || (!isNat1 && total >= target.ac);
+      const hit = isNat20 || (!isNat1 && total >= ac);
       // Touch spells hitting a paralyzed or unconscious target: critical (double the dice)
       let damage = cast.damage;
       if (hit && damage && cast.attack.autoCrit && !isNat20) {
@@ -1355,24 +1462,26 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
         damage = { ...damage, dice: [...damage.dice, ...extra], total: damage.total + extra.reduce((a, b) => a + b, 0) };
       }
       const how = describeMode({ mode: cast.attack.mode, advantage: cast.attack.advantage ? [cast.attack.advantage] : [], disadvantage: cast.attack.disadvantage ? [cast.attack.disadvantage] : [] });
-      animations.push({ sides: 20, value: raw, modifier: total - raw, dc: target.ac, success: hit, label: `${spell.name} · ataque` });
+      animations.push({ sides: 20, value: raw, modifier: total - raw, dc: ac, success: hit, label: `${spell.name} · ataque` });
       if (hit && damage?.dice.length) animations.push({ dice: damage.dice.map(value => ({ sides: damage.sides, value })), modifier: damage.bonus, label: `${spell.name} · daño` });
       next = pushLog(next, isNat20 || (hit && damage !== cast.damage) ? 'crit' : hit ? 'hit' : 'miss',
-        `${prefix}: ${withBonus(raw, total - raw)} = ${total} vs CA ${target.ac}${how} → ${hit ? `${damage !== cast.damage ? '¡crítico automático! ' : ''}${damage.total} de daño ${damage.type}` : 'falla'}.`);
+        `${prefix}: ${withBonus(raw, total - raw)} = ${total} vs CA ${ac}${coverText(geo.cover)}${how} → ${hit ? `${damage !== cast.damage ? '¡crítico automático! ' : ''}${damage.total} de daño ${damage.type}` : 'falla'}.`);
       if (hit && effects?.onHit) {
         ({ encounter: next, heroes: hs, applied } = applySpecs(next, hs, target.uid, effects.onHit.map(s => spellSpec(s, spell, cast.saveDC)), { sourceUid: uid, actorUid: uid, concentration: token, rollDie }));
       }
       if (hit) ({ encounter: next, heroes: hs } = damageEnemy(next, hs, target.uid, damage.total, rollDie, uid));
     } else if (spell.kind === 'save') {
       const immune = effects?.immuneTypes?.includes(target.type);
+      // Cover from obstacles helps against Dexterity saves (Sacred Flame ignores it)
+      const shielded = spell.save === 'des' && !IGNORES_COVER.includes(spell.id) && geo.cover ? geo.cover : null;
       const save = immune
         ? { success: true, text: `${target.name} es inmune (${target.type})` }
-        : rollSave(target, spell.save, enemySaveBonus(target, spell.save), cast.saveDC, rollDie, effects?.saveAdvantage ? { advantage: [hs.length > 1 ? 'está luchando contra vosotros' : 'está luchando contra ti'] } : {});
+        : rollSave(target, spell.save, enemySaveBonus(target, spell.save) + coverBonus(shielded), cast.saveDC, rollDie, effects?.saveAdvantage ? { advantage: [hs.length > 1 ? 'está luchando contra vosotros' : 'está luchando contra ti'] } : {});
       const resisted = save.success;
       if (dmgDice.length) animations.push({ dice: dmgDice, modifier: cast.damage.bonus, label: `${spell.name} · daño` });
       const amount = cast.damage ? (resisted ? (spell.half ? Math.floor(cast.damage.total / 2) : 0) : cast.damage.total) : 0;
       next = pushLog(next, resisted ? 'miss' : 'hit',
-        `${prefix}: ${immune ? save.text : `salvación de ${abilityName(spell.save)} ${save.text}`} → ${resisted ? 'resiste' : 'no resiste'}${cast.damage ? ` (${amount} de daño ${cast.damage.type})` : ''}.`);
+        `${prefix}: ${immune ? save.text : `salvación de ${abilityName(spell.save)} ${save.text}${coverText(shielded, 'a la salvación')}`} → ${resisted ? 'resiste' : 'no resiste'}${cast.damage ? ` (${amount} de daño ${cast.damage.type})` : ''}.`);
       if (!resisted && effects?.onFail) {
         ({ encounter: next, heroes: hs, applied } = applySpecs(next, hs, target.uid, effects.onFail.map(s => spellSpec(s, spell, cast.saveDC)), { sourceUid: uid, actorUid: uid, concentration: token, rollDie }));
       } else if (!resisted && !cast.damage && !effects) {
@@ -1489,6 +1598,234 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
   return { ok: true, encounter: next, heroes: hs, animations };
 }
 
+// ---------------------------------------------------------------------------
+// Spell areas and lasting zones on the battle map (see battleAreas.js)
+// ---------------------------------------------------------------------------
+
+/** The hero's spell has an area on the board (a spell with a saving throw listed in data/spellAreas.js), or null. */
+export function areaSpellOf(hero, spellId) {
+  const area = spellArea(spellId);
+  if (!area || !hero) return null;
+  const spell = spellRows(hero).find(s => s.id === spellId);
+  return spell && spell.kind === 'save' ? area : null;
+}
+
+const notationOf = roll => (roll ? `${roll.dice.length}d${roll.sides}${roll.bonus ? `${roll.bonus > 0 ? '+' : '-'}${Math.abs(roll.bonus)}` : ''}` : null);
+const listNames = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}` : names[0] || '');
+
+/** Creatures an area catches now: standing heroes, active enemies; not the caster's side when the area spares it. */
+function areaVictims(encounter, heroes, casterUid, area, cells, origin) {
+  const map = encounter.map;
+  const side = map.tokens[casterUid]?.side;
+  return creaturesInArea(map, cells, origin).filter(u => {
+    if (area?.spares === 'allies' && map.tokens[u]?.side === side) return false;
+    if (isHeroUid(heroes, u)) return !isDown(heroOf(heroes, u));
+    return encounter.enemies.some(e => e.uid === u && e.status === 'active');
+  });
+}
+
+/**
+ * Every creature in an area makes its save (cover from the origin helps a
+ * Dexterity save) and takes the damage (half on a success when `half`), then
+ * gets the conditions of a failed save.
+ * @param {{ casterUid, uids, origin, save, dc, damage: { total, type } | null, half, onFail: specs,
+ *           types?, immuneTypes?, saveAdvantage?, ignoresCover?, concentration?, rollDie }} o
+ * @returns {{ encounter, heroes, applied }}
+ */
+function resolveArea(encounter, heroes, o) {
+  let next = encounter;
+  let hs = heroes;
+  const applied = [];
+  const dice = o.rollDie;
+  const casterIsHero = isHeroUid(hs, o.casterUid);
+  for (const uid of o.uids) {
+    const isHero = isHeroUid(hs, uid);
+    const creature = creatureOf(next, hs, uid);
+    if (!creature || (isHero ? isDown(creature) : creature.status !== 'active')) continue;
+    const kind = isHero ? 'humanoide' : creature.type;
+    const immune = (o.immuneTypes || []).includes(kind) || Boolean(o.types && !o.types.includes(kind));
+    const cover = o.save === 'des' && !o.ignoresCover && next.map ? coverBetween(next.map, o.origin, positionOf(next.map, uid)) : null;
+    const save = immune
+      ? { success: true, text: `es inmune (${kind})` }
+      : rollSave(creature, o.save, saveBonusOf(hs, creature, uid, o.save) + coverBonus(cover), o.dc, dice,
+        o.saveAdvantage && !isHero ? { advantage: [hs.length > 1 ? 'está luchando contra vosotros' : 'está luchando contra ti'] } : {});
+    const full = o.damage ? o.damage.total : 0;
+    const raw = save.success ? (o.half ? Math.floor(full / 2) : 0) : full;
+    const amount = isHero ? afterResistance(creature, raw) : raw;
+    const line = isHero ? (save.success ? 'enemyMiss' : 'enemyHit') : (save.success ? 'miss' : 'hit');
+    next = pushLog(next, line,
+      `${creature.name}: ${immune ? save.text : `salvación de ${abilityName(o.save)} ${save.text}${coverText(cover, 'a la salvación')}`} → ${save.success ? 'resiste' : 'no resiste'}${o.damage ? ` (${amount} de daño ${o.damage.type})` : ''}.`,
+      isHero ? { playerDamage: amount, target: uid } : { uid });
+    if (!save.success && (o.onFail || []).length) {
+      let got;
+      ({ encounter: next, heroes: hs, applied: got } = applySpecs(next, hs, uid, o.onFail, { sourceUid: o.casterUid, actorUid: o.casterUid, concentration: o.concentration || null, rollDie: dice }));
+      applied.push(...got);
+    }
+    if (amount > 0) {
+      ({ encounter: next, heroes: hs } = isHero
+        ? damageHero(next, hs, uid, amount, dice)
+        : damageEnemy(next, hs, uid, amount, dice, casterIsHero ? o.casterUid : null));
+    }
+    if (hs.every(isDown)) break;
+  }
+  return { encounter: next, heroes: hs, applied };
+}
+
+/** A new lasting zone (see battleAreas.js) for a spell that persists. */
+function addZone(encounter, { spell, area, casterUid, side, cells, dc, damage, onFail, token, caught = [] }) {
+  const zone = {
+    id: `zone-${encounter.round}-${encounter.log.length}`,
+    spellId: spell.id,
+    name: spell.name,
+    casterUid,
+    side,
+    cells: area.shape === 'emanation' ? [] : cells.map(c => [c.x, c.y]),
+    follows: area.shape === 'emanation',
+    save: spell.save,
+    dc,
+    damage,
+    type: spell.type || null,
+    half: Boolean(spell.half),
+    onFail: onFail || [],
+    spares: area.spares || null,
+    token: token || null,
+    untilRound: encounter.round + 10
+  };
+  // The ones caught when it was cast already made their save this turn
+  return pushLog(markZoneHits({ ...encounter, zones: [...(encounter.zones || []), zone] }, zone.id, caught), 'info',
+    `🌀 ${spell.name} se queda en el tablero: quien termine su turno dentro tendrá que volver a salvarse${side === 'hero' && token ? ' mientras dure la concentración' : ''}.`);
+}
+
+/** Zones whose caster is gone, lost the concentration or whose minute is over vanish. */
+function expireZones(encounter, heroes) {
+  const zones = encounter.zones || [];
+  if (!zones.length) return encounter;
+  const alive = z => {
+    if (encounter.round > z.untilRound) return false;
+    if (isHeroUid(heroes, z.casterUid)) return !z.token || concentrationOf(encounter, z.casterUid)?.token === z.token;
+    return encounter.enemies.some(e => e.uid === z.casterUid && e.status === 'active');
+  };
+  const gone = zones.filter(z => !alive(z));
+  if (!gone.length) return encounter;
+  const kept = zones.filter(alive);
+  let next = { ...encounter, zones: kept, zoneHits: Object.fromEntries(Object.entries(encounter.zoneHits || {}).filter(([id]) => kept.some(z => z.id === id))) };
+  gone.forEach(z => { next = pushLog(next, 'conditionEnd', `🌀 ${z.name} se disipa.`); });
+  return next;
+}
+
+/** A creature ends its turn inside zones: a save against each (damage, conditions). */
+function zoneTurnEnd(encounter, heroes, uid, rollDie) {
+  let next = expireZones(encounter, heroes);
+  let hs = heroes;
+  if (!next.map || !(next.zones || []).length) return { encounter: next, heroes: hs };
+  for (const zone of zonesOn(next.map, next.zones, uid).filter(z => !zoneHitNow(next, z.id, uid))) {
+    ({ encounter: next, heroes: hs } = zoneStrike(next, hs, zone, uid, 'termina su turno dentro de', rollDie));
+  }
+  return { encounter: next, heroes: hs };
+}
+
+/** The turn a zone hit is counted in (once per turn per creature). */
+const zoneTurnKey = encounter => `${encounter.round}:${encounter.turn}`;
+const zoneHitNow = (encounter, zoneId, uid) => encounter.zoneHits?.[zoneId]?.[uid] === zoneTurnKey(encounter);
+const markZoneHits = (encounter, zoneId, uids) => ({
+  ...encounter,
+  zoneHits: { ...(encounter.zoneHits || {}), [zoneId]: { ...(encounter.zoneHits?.[zoneId] || {}), ...Object.fromEntries(uids.map(u => [u, zoneTurnKey(encounter)])) } }
+});
+
+/** Zones a creature steps into going from `from` to `to` (not already hit by them this turn). */
+function zonesEntered(encounter, uid, from, to) {
+  const map = encounter.map;
+  const before = new Set(zonesOn(map, encounter.zones, uid, from).map(z => z.id));
+  return zonesOn(map, encounter.zones, uid, to).filter(z => !before.has(z.id) && !zoneHitNow(encounter, z.id, uid));
+}
+
+/** A creature (already standing on `to`) steps into zones. */
+function zoneEnter(encounter, heroes, uid, from, to, rollDie) {
+  let next = encounter;
+  let hs = heroes;
+  for (const zone of zonesEntered(next, uid, from, to)) {
+    ({ encounter: next, heroes: hs } = zoneStrike(next, hs, zone, uid, 'entra en', rollDie));
+  }
+  return { encounter: next, heroes: hs };
+}
+
+/** One zone hurts one creature (its save, damage, conditions) and remembers it for this turn. */
+function zoneStrike(encounter, heroes, zone, uid, how, rollDie) {
+  const creature = creatureOf(encounter, heroes, uid);
+  if (!creature || (isHeroUid(heroes, uid) ? isDown(creature) : creature.status !== 'active')) return { encounter, heroes };
+  const roll = zone.damage ? rollNotation(zone.damage, rollDie) : null;
+  const next = pushLog(markZoneHits(encounter, zone.id, [uid]), 'info', `🌀 ${creature.name} ${how} ${zone.name}.`, { uid });
+  return resolveArea(next, heroes, {
+    casterUid: zone.casterUid, uids: [uid], origin: positionOf(next.map, uid), save: zone.save, dc: zone.dc,
+    damage: roll ? { total: Math.max(0, roll.total), type: zone.type } : null, half: zone.half, onFail: zone.onFail,
+    concentration: zone.token, rollDie
+  });
+}
+
+/**
+ * What an area spell would do if the hero aimed it there (for the combat view):
+ * the squares, the creatures caught and which of them are allies.
+ * @returns {{ ok: false, error, area? } | { ok: true, area, cells, origin, uids, allies }}
+ */
+export function areaPreview(encounter, party, uid, spellId, aim = null) {
+  const heroes = asList(party);
+  const hero = heroOf(heroes, uid);
+  const area = encounter?.map ? areaSpellOf(hero, spellId) : null;
+  if (!area) return { ok: false, error: 'Este conjuro no tiene área en el tablero.' };
+  const caster = positionOf(encounter.map, uid);
+  const placed = areaCells(encounter.map, area, { caster, aim: area.shape === 'emanation' ? null : aim });
+  if (!placed.ok) return { ...placed, area };
+  const uids = areaVictims(encounter, heroes, uid, area, placed.cells, placed.origin);
+  return { ok: true, area, cells: placed.cells, origin: placed.origin, uids, allies: uids.filter(u => isHeroUid(heroes, u)) };
+}
+
+/** A hero casts a spell with an area on the board (see the top of the file). */
+function heroAreaSpell(encounter, heroes, uid, action, target, rollDie) {
+  let next = encounter;
+  let hs = heroes;
+  const me = () => heroOf(hs, uid);
+  const area = areaSpellOf(me(), action.spellId);
+  const aim = action.area && inBounds(next.map, action.area) ? { x: action.area.x, y: action.area.y }
+    : target ? positionOf(next.map, target.uid) : null;
+  if (area.shape !== 'emanation' && !aim) return { ok: false, error: 'Elige en el tablero dónde lanzar el conjuro.' };
+  const placed = areaCells(next.map, area, { caster: positionOf(next.map, uid), aim: area.shape === 'emanation' ? null : aim });
+  if (!placed.ok) return { ok: false, error: placed.error };
+  const result = castSpell(me(), action.spellId, rollDie, {});
+  if (!result.ok) return result;
+  const { cast } = result;
+  const { spell } = cast;
+  const effects = spellConditions(action.spellId);
+  const animations = [];
+  hs = hs.map(h => (heroUid(h) === uid ? wakeUp(result.character) : h));
+  ({ encounter: next, heroes: hs } = revealHero(next, hs, uid));
+  if (spell.concentration && concentrationOf(next, uid)) ({ encounter: next, heroes: hs } = endConcentration(next, hs, uid, `ahora se concentra en ${spell.name}`));
+  const token = spell.concentration ? `conc-${spell.id}-${next.round}-${next.log.length}` : null;
+  if (cast.damage?.dice.length) animations.push({ dice: cast.damage.dice.map(value => ({ sides: cast.damage.sides, value })), modifier: cast.damage.bonus, label: `${spell.name} · daño` });
+  const caught = areaVictims(next, hs, uid, area, placed.cells, placed.origin);
+  const allies = caught.filter(u => isHeroUid(hs, u));
+  next = pushLog(next, 'info',
+    `${me().name} lanza ${spell.name} (${describeArea(area)}): ${caught.length ? `alcanza a ${listNames(caught.map(nameIn(next, hs)))}` : 'no alcanza a nadie'}${allies.length ? ' (¡aliados incluidos!)' : ''}${cast.damage ? `, ${cast.damage.total} de daño ${cast.damage.type}` : ''}; salvación de ${abilityName(spell.save)} CD ${cast.saveDC}.`,
+    { uid, area: placed.cells.map(c => [c.x, c.y]) });
+  const onFail = effects?.onFail ? effects.onFail.map(sp => spellSpec(sp, spell, cast.saveDC))
+    : !cast.damage && !effects ? [{ id: 'incapacitado', duration: 'endOfTargetNextTurn' }] : [];
+  let applied;
+  ({ encounter: next, heroes: hs, applied } = resolveArea(next, hs, {
+    casterUid: uid, uids: caught, origin: placed.origin, save: spell.save, dc: cast.saveDC, damage: cast.damage, half: spell.half,
+    onFail, types: effects?.types, immuneTypes: effects?.immuneTypes, saveAdvantage: effects?.saveAdvantage,
+    ignoresCover: IGNORES_COVER.includes(spell.id), concentration: token, rollDie
+  }));
+  if (area.persist && next.status === 'active') {
+    next = addZone(next, { spell, area, casterUid: uid, side: 'hero', cells: placed.cells, dc: cast.saveDC, damage: notationOf(cast.damage), onFail, token, caught });
+  }
+  if (effects?.self) {
+    let self;
+    ({ encounter: next, heroes: hs, applied: self } = applySpecs(next, hs, uid, effects.self, { sourceUid: null, actorUid: uid, concentration: token, rollDie }));
+    applied = [...applied, ...self];
+  }
+  if (token && (applied.length || area.persist)) next = setConcentration(next, uid, { spellId: spell.id, name: spell.name, token });
+  return { ok: true, encounter: next, heroes: hs, animations };
+}
+
 /** End a hero's turn: saves and durations of the end of the turn, then the others act. */
 function endHeroTurn(encounter, heroes, uid, rollDie, animations, input) {
   let next = encounter;
@@ -1517,7 +1854,8 @@ const actionConditionIds = action => [...(action.onHit || []), ...(action.onFail
 const charmedByHero = (enemy, uid) => conditionsOf(enemy).some(c => c.id === 'encantado' && c.sourceUid === uid);
 
 /** The conscious heroes an enemy can attack (not the ones who charmed it). */
-const targetsFor = (heroes, enemy) => consciousHeroes(heroes).map(heroUid).filter(uid => !charmedByHero(enemy, uid));
+const targetsFor = (heroes, enemy, encounter = null) => consciousHeroes(heroes).map(heroUid)
+  .filter(uid => !charmedByHero(enemy, uid) && !escapedFrom(encounter).includes(uid));
 
 /** How far the creature reaches in melee or with its abilities (the goal of its approach). */
 const approachReach = enemy => monsterReach(enemy) || ((enemy.actions || []).some(a => a.kind === 'save') ? monsterActionRange(enemy, { kind: 'save' }).normal : 1);
@@ -1550,7 +1888,7 @@ function targetGeo(encounter, heroes, enemy) {
  * @returns {{ encounter, targetUid }}
  */
 function chooseTarget(encounter, heroes, enemy, rollDie) {
-  const pick = pickTarget(encounter, heroes, enemy, targetsFor(heroes, enemy), rollDie, targetGeo(encounter, heroes, enemy));
+  const pick = pickTarget(encounter, heroes, enemy, targetsFor(heroes, enemy, encounter), rollDie, targetGeo(encounter, heroes, enemy));
   if (!pick) return { encounter, targetUid: null };
   const text = pick.switched && heroes.length > 1 ? describeTarget(enemy.name, heroOf(heroes, pick.uid).name, pick.reason) : null;
   return { encounter: text ? pushLog(encounter, 'tactic', text, { uid: enemy.uid, target: pick.uid }) : encounter, targetUid: pick.uid };
@@ -1570,20 +1908,21 @@ function enemyAttack(encounter, enemy, attackAction, heroes, uid, rollDie, posit
   const roll = d20.raw;
   const bonus = attackAction.bonus - mods.penalty;
   const total = roll + bonus;
-  const hit = roll === 20 || (roll !== 1 && total >= (hero.ac || 10));
+  const ac = (hero.ac || 10) + coverBonus(position?.cover);
+  const hit = roll === 20 || (roll !== 1 && total >= ac);
   const crit = roll === 20 || (hit && mods.autoCrit);
   const how = describeMode({ ...d20, ...mods });
   const dice = d20.rolls.length > 1 ? `[${d20.rolls.join(', ')}] ` : '';
   const at = hs.length > 1 ? ` a ${hero.name}` : '';
   if (!hit) {
-    return { encounter: pushLog(next, 'enemyMiss', `${enemy.name} ataca${at} con ${attackAction.name.toLowerCase()}: ${dice}${withBonus(roll, bonus)} = ${total} vs CA ${hero.ac}${how} → falla.`, { target: uid }), heroes: hs };
+    return { encounter: pushLog(next, 'enemyMiss', `${enemy.name} ataca${at} con ${attackAction.name.toLowerCase()}: ${dice}${withBonus(roll, bonus)} = ${total} vs CA ${ac}${coverText(position?.cover)}${how} → falla.`, { target: uid }), heroes: hs };
   }
   const damage = rollNotation(attackAction.damage, rollDie, crit ? 2 : 1);
   const extra = attackAction.extra ? rollNotation(attackAction.extra, rollDie, crit ? 2 : 1) : null;
   const amount = afterResistance(hero, Math.max(1, damage.total) + (extra?.total || 0));
   const critText = crit ? (roll === 20 ? '¡crítico! ' : '¡crítico automático! ') : '';
   next = pushLog(next, crit ? 'enemyCrit' : 'enemyHit',
-    `${enemy.name} ataca${at} con ${attackAction.name.toLowerCase()}: ${dice}${withBonus(roll, bonus)} = ${total} vs CA ${hero.ac}${how} → ${critText}${amount} de daño ${attackAction.type}${extra ? ` y ${attackAction.extraType}` : ''}.`,
+    `${enemy.name} ataca${at} con ${attackAction.name.toLowerCase()}: ${dice}${withBonus(roll, bonus)} = ${total} vs CA ${ac}${coverText(position?.cover)}${how} → ${critText}${amount} de daño ${attackAction.type}${extra ? ` y ${attackAction.extraType}` : ''}.`,
     { playerDamage: amount, target: uid });
   ({ encounter: next, heroes: hs } = damageHero(next, hs, uid, amount, rollDie));
   if (crit && attackAction.type === INJURY_DAMAGE_TYPE) {
@@ -1623,16 +1962,17 @@ export const injuriesIn = (entries = []) => entries
   .filter(e => e.kind === 'injury' && e.injury)
   .map(e => ({ ...e.injury, by: e.by || '', target: e.target || null, heroName: e.heroName || '' }));
 
-function enemySaveAction(encounter, enemy, saveAction, heroes, uid, rollDie) {
+function enemySaveAction(encounter, enemy, saveAction, heroes, uid, rollDie, position = null) {
   const character = heroOf(heroes, uid);
-  const save = rollSave(character, saveAction.save, playerSaveBonus(character, saveAction.save), saveAction.dc, rollDie);
+  const cover = saveAction.save === 'des' ? position?.cover || null : null;
+  const save = rollSave(character, saveAction.save, playerSaveBonus(character, saveAction.save) + coverBonus(cover), saveAction.dc, rollDie);
   const saved = save.success;
   const damage = saveAction.damage ? rollNotation(saveAction.damage, rollDie) : null;
   const amount = damage ? afterResistance(character, saved ? (saveAction.half ? Math.floor(damage.total / 2) : 0) : damage.total) : 0;
   const whose = heroes.length > 1 ? `la salvación de ${abilityName(saveAction.save)} de ${character.name}` : `tu salvación de ${abilityName(saveAction.save)}`;
   const verdict = heroes.length > 1 ? (saved ? 'la supera' : 'falla') : (saved ? 'la superas' : 'fallas');
   let next = pushLog(encounter, amount > 0 || (!saved && saveAction.onFail) ? 'enemyHit' : 'enemyMiss',
-    `${enemy.name} usa ${saveAction.name}: ${whose} ${save.text} → ${verdict}${damage ? ` (${amount} de daño ${saveAction.type})` : ''}.`,
+    `${enemy.name} usa ${saveAction.name}: ${whose} ${save.text}${coverText(cover, 'a la salvación')} → ${verdict}${damage ? ` (${amount} de daño ${saveAction.type})` : ''}.`,
     { playerDamage: amount, target: uid });
   let hs;
   ({ encounter: next, heroes: hs } = damageHero(next, heroes, uid, amount, rollDie));
@@ -1732,9 +2072,28 @@ function enemyHeal(encounter, enemy, spell, targetUid, rollDie) {
  * A creature casts an area spell (one damage roll, a save for each hero caught)
  * or a control spell (one hero saves or gets its conditions) on these heroes.
  */
-function enemySpell(encounter, enemy, spell, dc, heroes, targetUids, rollDie) {
+function enemySpell(encounter, enemy, spell, dc, heroes, targetUids, rollDie, aim = null) {
   let next = spendSpell(encounter, enemy, spell);
   let hs = heroes;
+  // On the board: the area where it aimed it, whoever is inside (its allies too)
+  const area = next.map && (aim || spellArea(spell.id)?.shape === 'emanation') ? spellArea(spell.id) : null;
+  const placed = area ? areaCells(next.map, area, { caster: positionOf(next.map, enemy.uid), aim }) : null;
+  if (placed?.ok) {
+    const caught = areaVictims(next, hs, enemy.uid, area, placed.cells, placed.origin);
+    const damage = spell.damage ? rollNotation(spell.damage, rollDie) : null;
+    const names = caught.map(nameIn(next, hs));
+    next = pushLog(next, 'enemySpell', `${enemy.name} lanza ${spell.name} (${describeArea(area)}): ${caught.length ? `alcanza a ${listNames(names)}` : 'no alcanza a nadie'}; salvación de ${abilityName(spell.save)} CD ${dc}${damage ? ` contra ${damage.total} de daño ${spell.type}` : ''}.`,
+      { uid: enemy.uid, area: placed.cells.map(c => [c.x, c.y]) });
+    const onFail = (spell.onFail || []).map(sp => spellSpec(sp, spell, dc));
+    ({ encounter: next, heroes: hs } = resolveArea(next, hs, {
+      casterUid: enemy.uid, uids: caught, origin: placed.origin, save: spell.save, dc,
+      damage: damage ? { total: damage.total, type: spell.type } : null, half: spell.half, onFail, rollDie
+    }));
+    if (area.persist && next.status === 'active' && next.enemies.some(e => e.uid === enemy.uid && e.status === 'active')) {
+      next = addZone(next, { spell, area, casterUid: enemy.uid, side: 'enemy', cells: placed.cells, dc, damage: spell.damage || null, onFail, token: null, caught });
+    }
+    return { encounter: next, heroes: hs };
+  }
   const targets = targetUids.map(u => heroOf(hs, u)).filter(h => h && !isDown(h));
   const damage = spell.damage ? rollNotation(spell.damage, rollDie) : null;
   next = pushLog(next, 'enemySpell', `${enemy.name} lanza ${spell.name} sobre ${targets.map(h => h.name).join(', ')}: salvación de ${abilityName(spell.save)} CD ${dc}${damage ? ` contra ${damage.total} de daño ${spell.type}` : ''}.`, { uid: enemy.uid });
@@ -1786,16 +2145,19 @@ function enemyActsOnMap(encounter, heroes, uid, targetUid, recharge, rollDie) {
     reach: approachReach(enemy),
     threats: heroThreats(next, hs, uid),
     canAct: canAct(),
+    danger: (next.zones || []).length ? dangerCells(next.map, next.zones, 'enemy') : null,
     ...extra
   });
 
   // Spells first (healing as a Bonus Action, or the action of the turn)
-  const plan = planSpells(next, hs, enemy, targetsFor(hs, enemy));
+  const plan = planSpells(next, hs, enemy, targetsFor(hs, enemy, next));
   if (plan.bonus) next = enemyHeal(next, fresh(), plan.bonus.spell, plan.bonus.targetUid, rollDie);
   if (plan.action) {
-    const { spell, dc, targetUids } = plan.action;
+    const { spell, dc, targetUids, aim } = plan.action;
     if (spell.kind === 'heal') return { encounter: enemyHeal(next, fresh(), spell, targetUids[0], rollDie), heroes: hs };
-    // Area and control spells reach across the board: a skirmisher keeps its distance first
+    // An area aimed from where it stands (see enemyTactics.planSpells)
+    if (aim || spellArea(spell.id)?.shape === 'emanation') return enemySpell(next, fresh(), spell, dc, hs, targetUids, rollDie, aim || null);
+    // Control spells reach across the board: a skirmisher keeps its distance first
     if (style === 'ranged') {
       ({ encounter: next, heroes: hs } = enemyMove(next, hs, uid, planFor('keepAway', { shot: { normal: 99, long: 99 } }), rollDie));
       if (!alive()) return { encounter: next, heroes: hs };
@@ -1823,7 +2185,7 @@ function enemyActsOnMap(encounter, heroes, uid, targetUid, recharge, rollDie) {
   for (const act of acts) {
     // Its target fell or is out of reach: the rest of its attacks go to a hero it reaches
     if (isDown(heroOf(hs, target)) || !reaches(act, target).ok) {
-      const inReach = targetsFor(hs, current).filter(h => reaches(act, h).ok);
+      const inReach = targetsFor(hs, current, next).filter(h => reaches(act, h).ok);
       if (!inReach.length) {
         next = pushLog(next, 'info', `${current.name} no llega a nadie con ${act.name.toLowerCase()}.`, { uid });
         break;
@@ -1834,7 +2196,7 @@ function enemyActsOnMap(encounter, heroes, uid, targetUid, recharge, rollDie) {
     }
     const geo = reaches(act, target);
     const result = act.kind === 'save'
-      ? enemySaveAction(next, current, act, hs, target, rollDie)
+      ? enemySaveAction(next, current, act, hs, target, rollDie, geo)
       : enemyAttack(next, current, act, hs, target, rollDie, geo);
     next = result.encounter;
     hs = result.heroes;
@@ -1901,7 +2263,7 @@ function enemyTurn(encounter, heroes, uid, rollDie) {
         next = updateEnemy(next, uid, { engagedBy: null });
         next = pushLog(next, 'tactic', `${enemy.name} se aparta de ${away.name} para ${why} desde lejos.`, { uid });
       };
-      const plan = planSpells(next, hs, fresh(), targetsFor(hs, fresh()));
+      const plan = planSpells(next, hs, fresh(), targetsFor(hs, fresh(), next));
       if (plan.bonus) next = enemyHeal(next, fresh(), plan.bonus.spell, plan.bonus.targetUid, rollDie);
       if (plan.action) {
         const { spell, dc, targetUids } = plan.action;
@@ -1956,7 +2318,9 @@ function runTurns(encounter, heroes, rollDie) {
     if (slot?.kind === 'player') {
       const uid = slot.uid || PLAYER;
       const hero = heroOf(hs, uid);
-      if (hero && spentOnOpening(next, uid)) {
+      if (hero && escapedFrom(next).includes(uid)) {
+        // Out of the board: out of the fight
+      } else if (hero && spentOnOpening(next, uid)) {
         // The opening strike was this hero's turn of round 1: from round 2 on, the normal order
         next = pushLog({ ...next, opening: { ...next.opening, turnSpent: true } }, 'info', `${hero.name} ya actuó en esta ronda con su golpe de apertura.`);
       } else if (hero) {
