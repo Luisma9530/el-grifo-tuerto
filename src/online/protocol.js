@@ -232,6 +232,8 @@ export function applyIntent(room, game, playerId, intent) {
       if (!known(intent.characterId)) return { ok: false, error: 'Ese personaje no está en el grupo.' };
       if (!canControl(room, playerId, intent.characterId)) return { ok: false, error: `No controlas a ${nameOf(intent.characterId)}.` };
       if (sceneOf(intent.characterId).inCombat) return { ok: false, error: 'En combate se juega por turnos: espera al turno de tu personaje.' };
+      // A finished fight still on screen: the story goes on once it is closed
+      if (sceneOf(intent.characterId).finished) return { ok: false, error: 'El combate ha terminado: espera a que se cierre para seguir con la historia.' };
       if (intent.kind === 'travel') {
         if (!game.apart && playerId !== room.hostId) return { ok: false, error: 'Los viajes del grupo los decide el anfitrión.' };
         if (!(game.nodeIds || []).includes(intent.payload.nodeId)) return { ok: false, error: 'Ese lugar no está en el mapa.' };
@@ -264,6 +266,8 @@ export function applyIntent(room, game, playerId, intent) {
           ? 'En combate, cambia de arma desde la vista de combate en tu turno: gasta tu acción.'
           : 'Sube de nivel cuando acabe el combate.' };
       }
+      // A finished fight still on screen (a lost one applies its rescue when it is closed)
+      if (sceneOf(intent.characterId).finished) return { ok: false, error: 'El combate ha terminado: espera a que se cierre.' };
       const { type, ...rest } = intent;
       return { ok: true, room, direct: { kind: type, ...rest } };
     }

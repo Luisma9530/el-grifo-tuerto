@@ -95,6 +95,16 @@ describe('applyIntent on the host', () => {
     });
   });
 
+  it('a finished fight still on screen keeps the story, gear and levels waiting until it is closed', () => {
+    const finished = { ...outside, finished: true };
+    const text = applyIntent(room0(), finished, 'a', act('brena', 'Descansamos un rato'));
+    expect(text.ok).toBe(false);
+    expect(text.error).toMatch(/combate ha terminado/);
+    const equip = applyIntent(room0(), finished, 'a', { type: 'equip', characterId: 'brena', hands: { main: null, off: null } });
+    expect(equip.ok).toBe(false);
+    expect(applyIntent(room0(), outside, 'a', act('brena', 'Descansamos un rato')).ok).toBe(true);
+  });
+
   it('votes and claims go through the room rules', () => {
     const claim = applyIntent(room0(), outside, 'a', { type: 'claim', characterId: 'tobias' });
     expect(claim.ok).toBe(true);

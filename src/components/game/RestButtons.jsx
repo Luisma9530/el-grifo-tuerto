@@ -3,7 +3,8 @@ import { BedDouble, Flame } from 'lucide-react';
 import { slotTable, slotRecovery, hasHitDie, hitDiceLeft, LONG_REST_COST } from '../../utils/spellcasting';
 
 /** Short and long rest buttons (shown in the spells tab and at the tavern bar). */
-export default function RestButtons({ character, onRest, busy, cost = LONG_REST_COST, partySize = 1 }) {
+/** `locked`: why the party can't rest now (a fight is open), or null. */
+export default function RestButtons({ character, onRest, busy, cost = LONG_REST_COST, partySize = 1, locked = null }) {
   const pactMagic = slotRecovery(character.spellcasting) === 'short';
   const shortRestHelps = (hasHitDie(character) && character.hp < character.maxHp)
     || (pactMagic && slotTable(character.spellcasting).some(row => row.used > 0));
@@ -13,10 +14,11 @@ export default function RestButtons({ character, onRest, busy, cost = LONG_REST_
   return (
     <div className="p-3 rounded-xl bg-stone-900/60 border border-stone-800">
       <span className="text-[10px] font-mono uppercase text-stone-400 tracking-wider block mb-2">{group ? `Descansar (todo el grupo, ${partySize}):` : 'Descansar:'}</span>
+      {locked && <p className="text-[11px] text-amber-300/90 mb-2">{locked}</p>}
       <div className="grid grid-cols-2 gap-2">
         <button
           onClick={() => onRest('short')}
-          disabled={busy}
+          disabled={busy || Boolean(locked)}
           title={shortRestHelps
             ? `Una hora de respiro: gastas un dado de golpe (te quedan ${hitDiceLeft(character)}) para curarte` + (pactMagic ? ' y recuperas tu magia de pacto' : '')
             : 'Una hora de respiro (ahora mismo no recuperarías nada)'}
@@ -26,7 +28,7 @@ export default function RestButtons({ character, onRest, busy, cost = LONG_REST_
         </button>
         <button
           onClick={() => onRest('long')}
-          disabled={busy || !canAffordRoom}
+          disabled={busy || Boolean(locked) || !canAffordRoom}
           title={canAffordRoom
             ? (group ? `Una noche en la posada, una habitación por cabeza (${LONG_REST_COST} po cada una): todos recuperan PG y conjuros` : 'Una noche en la posada: recuperas todos tus puntos de golpe y conjuros')
             : `Necesitáis ${cost} po para ${group ? 'las habitaciones' : 'la habitación'}`}

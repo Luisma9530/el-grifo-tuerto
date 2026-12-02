@@ -107,6 +107,7 @@ Los números de línea son orientativos: confírmalos con grep.
 - **Sorpresa:** los sorprendidos tiran iniciativa con desventaja; el golpe inicial del jugador
   se juega antes de la iniciativa y cuenta como su turno de la ronda 1. Emboscada del motor
   local al explorar: 8 % (`AMBUSH_CHANCE`), nunca dos seguidas.
+- **Combate abierto = nada de fuera de combate:** desde que empieza hasta que se cierra («Volver a la crónica», también si ya se perdió) no se descansa, ni se pide a Duncan, ni se usan objetos o conjuros desde la ficha, ni se compra, viaja o cambia equipo fuera de la vista de combate (`utils/combatLock.js`).
 - **Tiendas:** precios del SRD, se vende a la mitad; la IA solo abre la tienda.
 - **Misiones:** recompensas fijadas al abrirlas con topes por nivel (`quests.js`); fallidas o
   abandonadas no pagan; el jugador solo puede abandonarlas.
