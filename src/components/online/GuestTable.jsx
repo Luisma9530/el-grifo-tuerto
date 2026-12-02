@@ -299,10 +299,9 @@ export default function GuestTable({ code, name, kind, onLeave }) {
               </button>
             </div>
           )}
-          {!encounter && (
-            <DmAsksBanner asks={myAsks} nameOf={id => heroes.find(h => h.id === id)?.name || 'tu personaje'} onRoll={rollAsk}
-              className="px-3 py-2 bg-[#110e17] border-b border-violet-950/60" />
-          )}
+          {/* (the DM may ask for rolls in the middle of a fight too) */}
+          <DmAsksBanner asks={myAsks} nameOf={id => heroes.find(h => h.id === id)?.name || 'tu personaje'} onRoll={rollAsk}
+            className="px-3 py-2 bg-[#110e17] border-b border-violet-950/60" />
           {encounter ? (
             <Suspense fallback={null}>
               <CombatView

@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Drama, Send, NotebookPen, Lock, Dices, SlidersHorizontal, ScrollText } from 'lucide-react';
+import { X, Drama, Send, NotebookPen, Lock, Dices, SlidersHorizontal, ScrollText, Zap } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { playerList } from '../../online/room';
 import { MAX_WHISPER, MAX_DM_NOTES } from '../../utils/dmTable';
 import DmRequests from './DmRequests';
 import DmRollsPanel from './DmRollsPanel';
 import DmAdjustPanel from './DmAdjustPanel';
+import DmTrapsPanel from './DmTrapsPanel';
 
 const NOTES_SAVE_MS = 800;
 
@@ -18,8 +19,9 @@ const NOTES_SAVE_MS = 800;
  * table: { notes, whispers, asks, log }; heroes: the party's sheets (with the purse in `gold`)
  * onWhisper(playerId, text) → { ok, error? }; onNotes(text); onAnswer(requestId, accepted)
  * dmTools: { askRolls, rollAsk, forceAsk, dropAsk, rollSecret, adjust } (see TavernApp)
+ * trapTools: { spring, saveEvent, removeEvent } (DmTrapsPanel); fightHeroes: the heroes of an open fight, or null
  */
-export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper, onNotes, onAnswer, heroes = [], dmTools }) {
+export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper, onNotes, onAnswer, heroes = [], dmTools, trapTools = null, fightHeroes = null }) {
   useEscapeKey(isOpen, onClose);
   const players = room ? playerList(room).filter(p => !p.isHost) : [];
   const [to, setTo] = useState('');
@@ -91,6 +93,14 @@ export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper,
             <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><SlidersHorizontal className="w-3.5 h-3.5" /> Retoques</h4>
             <DmAdjustPanel heroes={heroes} gold={heroes[0]?.gold || 0} onAdjust={dmTools.adjust} />
           </section>
+
+          {/* Traps and events (see utils/traps.js): the catalog, the campaign's own, or a custom one */}
+          {trapTools && (
+            <section>
+              <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><Zap className="w-3.5 h-3.5" /> Trampas y eventos</h4>
+              <DmTrapsPanel heroes={fightHeroes || heroes} events={table.events || []} tools={trapTools} inFight={Boolean(fightHeroes)} />
+            </section>
+          )}
 
           {/* Whispers: only that player reads them (encrypted for them) */}
           <section>

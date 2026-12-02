@@ -22,8 +22,11 @@ import {
 import { tavernAudio } from '../utils/audio';
 import { animateRoll, is3DDiceEnabled } from '../dice3d/controller';
 import {
-  createEncounter, runEnemyTurns, playerAction, describeEncounterResult, injuriesIn, currentHeroUid, addOpening, openingPending, describeSurprise
+  createEncounter, runEnemyTurns, playerAction, describeEncounterResult, injuriesIn, currentHeroUid, addOpening, openingPending, describeSurprise,
+  dmEnemyAction, setDmControl, addReinforcements, removeEnemy, adjustEnemyHp, endFightByDm, placeTrap, removeTrap, trapOnHeroes
 } from '../utils/encounter';
+import { startDraft, springTrapOutside, moveEnemyByDm } from '../utils/dmCombat';
+import { saveCustomEvent, removeCustomEvent } from '../utils/traps';
 import { terrainFor } from '../utils/battlemap';
 import { outOfCombatBlock } from '../utils/combatLock';
 import { normalizeEquipment, limbFact } from '../utils/equipment';
@@ -79,7 +82,7 @@ import { stillValid } from '../online/protocol';
 import { applyOwnChange } from '../online/ownChanges';
 import { buildPlayerHero } from '../online/newHero';
 import { sheetIntents, labelFor, ABILITY_NAMES } from '../online/actions';
-import { CombatView, LevelUpModal, ShopModal, HostRoomDrawer, DmTableDrawer, preloadGameParts } from './game/lazyParts';
+import { CombatView, LevelUpModal, ShopModal, HostRoomDrawer, DmTableDrawer, DmCombatView, DmFightSetup, preloadGameParts } from './game/lazyParts';
 import DmRequests from './online/DmRequests';
 import {
   normalizeDmTable, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds
@@ -973,7 +976,8 @@ export default function TavernApp({
   // Key moments (a leader falls, an enemy surrenders or flees): Duncan adds a line,
   // at most MAX_MOMENTS times per fight. The fight never waits for it.
   const narrateKeyMoments = (before, after, hero) => {
-    if (after.status !== 'active' || (after.narrated || 0) >= MAX_MOMENTS) return after;
+    // (with a human DM, Duncan is off: the DM narrates)
+    if (dmTableRef.current.enabled || after.status !== 'active' || (after.narrated || 0) >= MAX_MOMENTS) return after;
     const lane = laneOfFight(after);
     const setEncounter = update => setEncounterIn(lane, update);
     const world = sceneWorld(worldState, partyRef.current, hero?.id);
@@ -1036,7 +1040,8 @@ export default function TavernApp({
 
   // Close a finished fight: chronicle line, shared XP, loot, recorded facts, rescue if everyone fell
   // (`fight`: the one on screen, or that of another lane, closed by its players online)
-  const handleFinishEncounter = (fight = encounter) => {
+  // `receiverId`: who carries the items of the loot (a human DM picks it; otherwise the acting member)
+  const handleFinishEncounter = (fight = encounter, { receiverId = null } = {}) => {
     const encounter = fight;
     if (!encounter || encounter.status === 'active') return;
     const lane = laneOfFight(encounter);
@@ -1050,7 +1055,7 @@ export default function TavernApp({
     const fightParty = sceneParty(fighterId);
     const heroes = memberSheets(fightParty).filter(h => (encounter.heroIds || []).includes(h.id));
     const group = heroes.length > 1;
-    const receiver = activeSheet(fightParty);
+    const receiver = (receiverId && heroes.find(h => h.id === receiverId)) || activeSheet(fightParty);
     const line = `${describeEncounterResult(encounter, heroes.length ? heroes : [character])}${won ? ` Botín: ${describeLoot(loot)}${loot.items.length ? ` (los objetos, en la mochila de ${receiver.name}; las monedas, a la bolsa común)` : ''}.` : ''}`;
     pushSystemMessage(line);
     const defeated = encounter.enemies.filter(e => e.status !== 'active').map(e => e.name);
@@ -1750,6 +1755,8 @@ export default function TavernApp({
       encounters: Object.fromEntries(Object.entries(encounters).filter(([l]) => l)),
       lanes, isGenerating: Boolean(lanes['']?.generating), combatBusy: Boolean(lanes['']?.combat),
       pendingRecruit, aiActive: !humanDm && (geminiKeys.length > 0 || online.lenders.length > 0),
+      // With a human DM the players don't see the creatures' hit points nor the hidden traps
+      humanDm,
       // The rolls a human DM asked for, without the outcome they may have decided (see dmRolls.js)
       dmAsks: humanDm ? publicAsks(dmTable) : [],
       // With a human DM each player shops with their own character: the shops of this place
@@ -1937,6 +1944,7 @@ export default function TavernApp({
   // whisper to one player, keep private notes and decide the travels (the players ask).
   const dmName = room ? playerName(room, room.hostId) : storedPlayerName() || 'El DM';
   const [isDmTableOpen, setIsDmTableOpen] = useState(false);
+  const [isDmSetupOpen, setIsDmSetupOpen] = useState(false);
   const narrate = text => {
     const line = narrationMessage(text, dmName, now());
     if (line) setMessages(prev => [...prev, line]);
@@ -1970,18 +1978,20 @@ export default function TavernApp({
     else tell(taken.playerId, `✋ El DM no acepta el viaje${node ? ` a ${node.name}` : ''} por ahora.`);
   };
   // ---- Phase 2: rolls the DM asks for, secret rolls and changes by hand (dmRolls.js, dmAdjust.js)
-  const dmLocked = () => {
-    const lock = outOfCombatBlock(encounterOf(''), 'check');
-    return lock ? 'Con un combate abierto, las tiradas y los retoques esperan a que se cierre.' : null;
+  // Since phase 3 the DM directs the fights too: rolls and changes by hand may be made in the
+  // middle of one (they also go to the fight's log, which is what everybody is looking at)
+  const toFightLog = text => {
+    if (!text || !encounterOf('')) return;
+    setEncounterIn('', prev => (prev ? { ...prev, log: [...prev.log, { round: prev.round, kind: 'info', text }] } : prev));
   };
   // form: { characterIds, kind, key, dc, mode, forced }
   const askRolls = form => {
-    const locked = dmLocked();
-    if (locked) return { ok: false, error: locked };
     const res = createAsks(dmTableRef.current, form);
     if (!res.ok) return res;
     setDmTable(res.table);
-    pushSystemMessage(describeAsks(res.asks, id => memberSheet(partyRef.current, id)?.name));
+    const line = describeAsks(res.asks, id => memberSheet(partyRef.current, id)?.name);
+    pushSystemMessage(line);
+    toFightLog(line);
     return res;
   };
   // Rolled by its player (an intent the room already checked) or by the DM («Tirar ya»)
@@ -1990,11 +2000,6 @@ export default function TavernApp({
     const ask = askById(dmTableRef.current, askId);
     if (!ask) {
       answer('Esa tirada ya no está pendiente.');
-      return;
-    }
-    const locked = dmLocked();
-    if (locked) {
-      answer(locked);
       return;
     }
     const sheet = memberSheet(partyRef.current, ask.characterId);
@@ -2009,6 +2014,7 @@ export default function TavernApp({
     }
     setDmTable(res.table);
     sayTo(ask.characterId)(res.text);
+    toFightLog(res.text);
   };
   const forceDmAsk = (askId, forced) => setDmTable(t => setAskForced(t, askId, forced));
   const dropDmAsk = askId => {
@@ -2020,21 +2026,100 @@ export default function TavernApp({
   };
   // A secret roll: only the DM sees it (their private log)
   const rollSecret = ({ characterId, ...spec }) => {
-    const locked = dmLocked();
-    if (locked) return { ok: false, error: locked };
     const res = secretRoll(dmTableRef.current, memberSheet(partyRef.current, characterId), spec, sides => rollDie(sides, { silent: true }));
     if (res.ok) setDmTable(res.table);
     return res;
   };
   // A change by hand (gold, items, XP, HP, conditions); `announce`: a line in the chronicle
   const adjustParty = (adj, { announce = true } = {}) => {
-    const locked = dmLocked();
-    if (locked) return { ok: false, error: locked };
     const res = applyDmAdjustment(partyRef.current, adj);
     if (!res.ok) return res;
     setParty(res.party);
     setDmTable(t => addLogEntry(t, 'adjust', `${announce ? '' : '(en silencio) '}${res.text}`));
-    if (announce) pushSystemMessage(res.text);
+    if (announce) {
+      pushSystemMessage(res.text);
+      toFightLog(res.text);
+    }
+    return res;
+  };
+
+  // ---- Phase 3: the fights and traps of a human DM (dmCombat.js, traps.js and the DM's part of encounter.js)
+  // A fight the DM set up (DmFightSetup) starts: the whole party fights (with a DM it is always together)
+  const startDmFight = ({ draft, groups }) => {
+    setIsDmSetupOpen(false);
+    if (encounterOf('')) {
+      setOnlineNotice('Ya hay un combate abierto.');
+      return;
+    }
+    const who0 = partyRef.current.activeId;
+    const heroes = memberSheets(sceneParty(who0));
+    const world = sceneWorld(worldState, partyRef.current, who0);
+    const snapshot = makeSnapshot({ party: heroes, groups, world, place: currentNode(world)?.name || '', byDuncan: false, surprise: null });
+    const res = startDraft(draft, heroes, combatDie);
+    const next = { ...res.encounter, narrated: 0, snapshotId: snapshot.id, returnTo: who0 };
+    setCombatSnapshots(prev => {
+      const list = addSnapshot(prev, snapshot);
+      return next.status === 'active' ? list : setSnapshotResult(list, snapshot.id, next);
+    });
+    const names = draft.enemies.map(e => e.name).join(', ');
+    pushSystemMessage(`⚔️ ¡Combate! ${heroes.length > 1 ? 'El grupo' : heroes[0]?.name} se enfrenta a: ${names}.`);
+    setActiveShopKey(null);
+    setEncounterIn('', next);
+    setParty(p => {
+      const merged = mergeHeroes(p, res.heroes);
+      const turn = currentHeroUid(next);
+      return turn ? setActiveMember(merged, turn) : merged;
+    });
+    setMobileTab('story');
+  };
+  // A change of the DM to the open fight: fn(encounter, heroes) → { ok, encounter, heroes? } | { ok: false, error }
+  const dmFightOp = fn => {
+    const fight = encounterOf('');
+    if (!fight) return { ok: false, error: 'No hay ningún combate abierto.' };
+    if (laneFlag('', 'combat')) return { ok: false, error: 'Espera a que terminen de rodar los dados.' };
+    const res = fn(fight, memberSheets(sceneParty(fight.heroIds?.[0])));
+    if (!res?.ok) return res || { ok: false, error: 'No se pudo.' };
+    recordInjuries(res.encounter.log.slice(fight.log.length));
+    if (res.encounter.status !== 'active' && fight.status === 'active' && fight.snapshotId) {
+      setCombatSnapshots(prev => setSnapshotResult(prev, fight.snapshotId, res.encounter));
+    }
+    setEncounterIn('', res.encounter);
+    if (res.heroes) {
+      setParty(p => {
+        const merged = mergeHeroes(p, res.heroes);
+        const turn = currentHeroUid(res.encounter);
+        return turn ? setActiveMember(merged, turn) : merged;
+      });
+    }
+    return res;
+  };
+  const saveDmEvent = trap => {
+    const res = saveCustomEvent(dmTableRef.current, trap);
+    if (res.ok) setDmTable(res.table);
+    return res;
+  };
+  const removeDmEvent = id => setDmTable(t => removeCustomEvent(t, id));
+  const dmFightOps = {
+    act: action => dmFightOp((f, h) => dmEnemyAction(f, h, action, combatDie)),
+    control: (uid, byDm) => dmFightOp((f, h) => setDmControl(f, h, uid, byDm, combatDie)),
+    reinforce: groups => dmFightOp(f => addReinforcements(f, groups, combatDie)),
+    remove: uid => dmFightOp((f, h) => removeEnemy(f, h, uid, combatDie)),
+    hp: (uid, amount) => dmFightOp((f, h) => adjustEnemyHp(f, h, uid, amount, combatDie)),
+    end: outcome => dmFightOp(f => endFightByDm(f, outcome)),
+    place: (uid, cell) => dmFightOp(f => moveEnemyByDm(f, uid, cell)),
+    placeTrap: (cell, trap) => dmFightOp(f => placeTrap(f, cell, trap)),
+    removeTrap: id => dmFightOp(f => ({ ok: true, encounter: removeTrap(f, id) })),
+    saveEvent: saveDmEvent
+  };
+  // A trap or an event on some characters: in the open fight (its log) or out of one (the chronicle)
+  const springDmTrap = (trap, ids) => {
+    const fight = encounterOf('');
+    if (fight && fight.status === 'active') return dmFightOp((f, h) => trapOnHeroes(f, h, trap, ids, combatDie));
+    if (fight) return { ok: false, error: 'El combate ha terminado: ciérralo antes («Volver a la crónica»).' };
+    const res = springTrapOutside(partyRef.current, trap, ids, combatDie);
+    if (!res.ok) return res;
+    setParty(res.party);
+    pushSystemMessage(res.text);
     return res;
   };
   const dmOnly = () => setOnlineNotice('Con DM humano no juegas con personajes: sus acciones, su equipo, sus compras y su nivel los decide su jugador. Tú narras, susurras y decides viajes y descansos.');
@@ -2206,7 +2291,22 @@ export default function TavernApp({
 
         {/* Center Column: Story Stream (Flexible width) */}
         <div className={`flex-1 min-w-0 flex-col h-full overflow-hidden ${mobileTab === 'story' ? 'flex' : 'hidden lg:flex'}`}>
-          {encounter ? (
+          {encounter && humanDm ? (
+            <Suspense fallback={null}>
+              <DmCombatView
+                key={encounter.snapshotId || 'fight'}
+                encounter={encounter}
+                heroes={sceneHeroes}
+                world={world}
+                ops={dmFightOps}
+                events={dmTable.events}
+                onAction={act.combat}
+                onFinish={receiverId => handleFinishEncounter(encounter, { receiverId })}
+                busy={combatBusy}
+                waitingFor={turnPlayer}
+              />
+            </Suspense>
+          ) : encounter ? (
             <Suspense fallback={null}>
               <CombatView
                 encounter={encounter}
@@ -2229,6 +2329,17 @@ export default function TavernApp({
           ) : humanDm ? (
             <>
               {room && <DmRequests room={room} onAnswer={answerRequest} className="px-3 py-2 bg-[#110e17] border-b border-violet-950/60" />}
+              {heroes.length > 0 && (
+                <div className="px-3 py-1.5 bg-[#110e17] border-b border-violet-950/60 flex flex-wrap items-center gap-2 text-xs">
+                  <button onClick={() => setIsDmSetupOpen(true)} className="px-2.5 py-1 rounded-lg bg-red-800 hover:bg-red-700 text-white font-semibold flex items-center gap-1.5"
+                    title="Elige criaturas del bestiario, colócalas en el tablero y empieza el combate">
+                    <Swords className="w-3.5 h-3.5" /> Montar combate
+                  </button>
+                  <button onClick={() => setIsDmTableOpen(true)} className="px-2.5 py-1 rounded-lg border border-violet-700 text-violet-200 hover:bg-violet-950/50" title="Mesa del DM: trampas y eventos">
+                    ⚙️ Trampa o evento
+                  </button>
+                </div>
+              )}
               <StoryStream
                 messages={chronicle}
                 isGenerating={false}
@@ -2363,8 +2474,24 @@ export default function TavernApp({
             onAnswer={answerRequest}
             heroes={heroes}
             dmTools={{ askRolls, rollAsk: rollDmAsk, forceAsk: forceDmAsk, dropAsk: dropDmAsk, rollSecret, adjust: adjustParty }}
+            trapTools={{ spring: springDmTrap, saveEvent: saveDmEvent, removeEvent: removeDmEvent }}
+            fightHeroes={encounter && encounter.status === 'active' ? sceneHeroes.filter(h => (encounter.heroIds || []).includes(h.id) && !(encounter.escaped || []).includes(h.id)) : null}
           />
         </OpenedOnce>
+      )}
+      {humanDm && isDmSetupOpen && !encounter && (
+        <Suspense fallback={null}>
+          <DmFightSetup
+            heroes={sceneHeroes}
+            world={world}
+            terrain={terrainFor({ place: currentNode(world)?.name, desc: currentNode(world)?.desc, settlement: currentNode(world)?.settlement })}
+            events={dmTable.events}
+            onSaveEvent={saveDmEvent}
+            rollDie={combatDie}
+            onStart={startDmFight}
+            onClose={() => setIsDmSetupOpen(false)}
+          />
+        </Suspense>
       )}
       <OnlineToast text={onlineNotice} onClose={() => setOnlineNotice(null)} />
 

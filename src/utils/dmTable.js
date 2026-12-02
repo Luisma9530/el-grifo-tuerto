@@ -12,7 +12,8 @@
 //     notes: '',                  // the DM's private notes
 //     whispers: [{ id, to, toName, text, at }],  // private messages to one player (to: player id)
 //     asks: [...],                // rolls the DM asked for, waiting for their players (see dmRolls.js)
-//     log: [...]                  // the DM's private log: secret rolls and hand-made changes (dmRolls.js, dmAdjust.js)
+//     log: [...],                 // the DM's private log: secret rolls and hand-made changes (dmRolls.js, dmAdjust.js)
+//     events: [...]               // the DM's own traps and events, for the search (traps.js; phase 3)
 //   }
 //
 // The players get the pending asks without the outcome the DM may have decided
@@ -21,6 +22,7 @@
 // field with its own normalizer.
 
 import { normalizeAsks, normalizeLog } from './dmRolls';
+import { normalizeEvents } from './traps';
 
 export const MAX_DM_NOTES = 20000;
 export const MAX_NARRATION = 4000;
@@ -45,7 +47,8 @@ export function normalizeDmTable(raw) {
     notes: typeof table.notes === 'string' ? table.notes.slice(0, MAX_DM_NOTES) : '',
     whispers: Array.isArray(table.whispers) ? table.whispers.map(normalizeWhisper).filter(Boolean).slice(-MAX_WHISPERS) : [],
     asks: normalizeAsks(table.asks),
-    log: normalizeLog(table.log)
+    log: normalizeLog(table.log),
+    events: normalizeEvents(table.events)
   };
 }
 
