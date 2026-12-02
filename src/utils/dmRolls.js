@@ -7,8 +7,9 @@
 //   the sheet (conditions and armor apply as in every other check) and the line
 //   goes to the chronicle that everybody reads.
 // · The DM may decide the outcome beforehand (`forced: 'success' | 'fail'`). The
-//   dice are rolled again until they give that outcome, so the player sees an
-//   ordinary roll. `forced` is the DM's alone: the players get the asks without it
+//   game picks at random a d20 value that gives that outcome with the character's
+//   modifiers (and a coherent second die with Advantage or Disadvantage), so the
+//   player sees an ordinary roll. `forced` is the DM's alone: the players get the asks without it
 //   (publicAsks).
 // · A secret roll is rolled at once for the DM (Perception, Insight...): it never
 //   reaches the chronicle; the DM reads it in their private log (`dmTable.log`).
@@ -24,7 +25,7 @@
 
 import { SKILLS, ABILITIES } from '../data/srd';
 import { clampDC, dcBand, DEFAULT_DC } from './checks';
-import { checkModifiers, saveModifiers, rollD20 } from './conditions';
+import { checkModifiers, saveModifiers, rollD20, d20Mode } from './conditions';
 import { skillModifier, abilityModifier } from './characterBuilder';
 
 export const ROLL_KINDS = ['skill', 'ability', 'save'];
@@ -32,8 +33,6 @@ export const ROLL_MODES = ['normal', 'advantage', 'disadvantage'];
 export const FORCED_OUTCOMES = ['success', 'fail'];
 export const MAX_ASKS = 24;
 export const MAX_LOG = 100;
-/** Rolls tried to reach the outcome the DM decided before building one by hand. */
-const FORCE_TRIES = 60;
 /** Why the roll has Advantage or Disadvantage, when the DM gives it. */
 export const DM_REASON = 'la da el DM';
 
@@ -123,37 +122,66 @@ const saveBonus = (character, ability) => abilityModifier(character?.stats?.[abi
  * fails (as every other d20 test of the game).
  * @returns {{ label, rolls, natural, modifier, total, dc, success, advantage, disadvantage, autoFail }}
  */
-export function rollWithSheet(character, { kind, key, dc = DEFAULT_DC, mode = 'normal' }, rollDie, { ignoreAutoFail = false } = {}) {
+export function rollWithSheet(character, ask, rollDie) {
+  const ctx = rollContext(character, ask);
+  if (!ctx) return null;
+  if (ctx.autoFail) return { ...ctx.base, rolls: [], natural: null, modifier: 0, total: null, success: false, autoFail: ctx.autoFail };
+  const roll = rollD20(rollDie, ctx.base);
+  return finish(ctx, roll.rolls, roll.raw, roll.mode);
+}
+
+/** What a roll of this sheet depends on: its modifier, the DC and why it has Advantage / Disadvantage. */
+function rollContext(character, { kind, key, dc = DEFAULT_DC, mode = 'normal' }) {
   const spec = rollSpec({ kind, key });
   if (!spec) return null;
   const target = clampDC(dc) ?? DEFAULT_DC;
   const mods = kind === 'save' ? saveModifiers(character || {}, spec.ability) : checkModifiers(character || {}, { ability: spec.ability, skillId: spec.skillId });
   const advantage = [...mods.advantage, ...(mode === 'advantage' ? [DM_REASON] : [])];
   const disadvantage = [...mods.disadvantage, ...(mode === 'disadvantage' ? [DM_REASON] : [])];
-  const base = { label: spec.label, dc: target, advantage, disadvantage };
-  if (mods.autoFail && !ignoreAutoFail) return { ...base, rolls: [], natural: null, modifier: 0, total: null, success: false, autoFail: mods.autoFail };
   const bonus = kind === 'save' ? saveBonus(character, spec.ability) : kind === 'skill' ? skillModifier(character, spec.skillId) : abilityModifier(character?.stats?.[spec.ability] ?? 10);
-  const roll = rollD20(rollDie, { advantage, disadvantage });
-  const modifier = bonus - (mods.penalty || 0);
-  const total = roll.raw + modifier;
-  const success = roll.raw === 20 || (roll.raw !== 1 && total >= target);
-  return { ...base, rolls: roll.rolls, natural: roll.raw, mode: roll.mode, modifier, total, success, autoFail: null };
+  return {
+    base: { label: spec.label, dc: target, advantage, disadvantage },
+    modifier: bonus - (mods.penalty || 0),
+    mode: d20Mode({ advantage, disadvantage }),
+    autoFail: mods.autoFail || null
+  };
+}
+
+/** A natural 20 always succeeds and a natural 1 always fails. */
+const succeeds = (natural, modifier, dc) => natural === 20 || (natural !== 1 && natural + modifier >= dc);
+
+function finish(ctx, rolls, natural, mode) {
+  const total = natural + ctx.modifier;
+  return { ...ctx.base, rolls, natural, mode, modifier: ctx.modifier, total, success: succeeds(natural, ctx.modifier, ctx.base.dc), autoFail: null };
 }
 
 /**
- * Roll for an ask, with the outcome the DM decided if they did: the dice are rolled
- * until they give it (so it looks like any roll); if luck never gets there, a natural
- * 20 (success) or 1 (failure) is used, which always do.
+ * The d20 values that give the outcome the DM decided with this modifier and DC.
+ * Never empty: a natural 20 always succeeds and a natural 1 always fails.
+ */
+export function forcedNaturals(modifier, dc, success) {
+  const values = [];
+  for (let n = 1; n <= 20; n++) if (succeeds(n, modifier, dc) === success) values.push(n);
+  return values.length ? values : [success ? 20 : 1];
+}
+
+/**
+ * Roll for an ask, with the outcome the DM decided if they did. Then the kept die is
+ * chosen at random among the values that give that outcome (forcedNaturals) and, with
+ * Advantage or Disadvantage, the other die is one that the kept one beats (or ties):
+ * the player sees an ordinary roll. The DM's word wins over an automatic failure.
  */
 export function rollAsk(character, ask, rollDie) {
   const forced = FORCED_OUTCOMES.includes(ask.forced) ? ask.forced === 'success' : null;
   if (forced === null) return rollWithSheet(character, ask, rollDie);
-  for (let i = 0; i < FORCE_TRIES; i++) {
-    const result = rollWithSheet(character, ask, rollDie, { ignoreAutoFail: forced });
-    if (result.success === forced) return result;
-  }
-  const result = rollWithSheet(character, ask, () => (forced ? 20 : 1), { ignoreAutoFail: forced });
-  return { ...result, success: forced };
+  const ctx = rollContext(character, ask);
+  if (!ctx) return null;
+  const valid = forcedNaturals(ctx.modifier, ctx.base.dc, forced);
+  const natural = valid[rollDie(valid.length) - 1];
+  if (ctx.mode === 'normal') return finish(ctx, [natural], natural, 'normal');
+  // Advantage keeps the higher: the other is 1..natural; Disadvantage keeps the lower: natural..20
+  const other = ctx.mode === 'advantage' ? rollDie(natural) : natural - 1 + rollDie(21 - natural);
+  return finish(ctx, rollDie(2) === 1 ? [natural, other] : [other, natural], natural, ctx.mode);
 }
 
 /** "Percepción", "salvación de Destreza"... */

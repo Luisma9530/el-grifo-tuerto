@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  rollSpec, createAsks, describeAsks, askById, setAskForced, cancelAsk, publicAsks, rollWithSheet, rollAsk, answerAsk, secretRoll, describeDmRoll,
+  rollSpec, createAsks, describeAsks, forcedNaturals, askById, setAskForced, cancelAsk, publicAsks, rollWithSheet, rollAsk, answerAsk, secretRoll, describeDmRoll,
   normalizeAsks, MAX_ASKS, DM_REASON
 } from './dmRolls';
 import { normalizeDmTable } from './dmTable';
@@ -73,16 +73,41 @@ describe('rolls a human DM asks for', () => {
     expect(rollWithSheet(stiff, { kind: 'save', key: 'des' }, dice(20))).toMatchObject({ success: false, autoFail: 'paralizado' });
   });
 
-  it('give the outcome the DM decided, with dice that look ordinary', () => {
-    // The first dice would fail; the game rolls again until it succeeds
-    const res = rollAsk(brena, { kind: 'skill', key: 'perception', dc: 15, forced: 'success' }, dice(2, 5, 13));
-    expect(res).toMatchObject({ natural: 13, success: true });
-    const fail = rollAsk(brena, { kind: 'skill', key: 'perception', dc: 15, forced: 'fail' }, dice(18, 4));
-    expect(fail).toMatchObject({ natural: 4, success: false });
-    // Luck never gets there: a natural 20 (or 1)
-    const always1 = rollAsk(brena, { kind: 'skill', key: 'perception', dc: 30, forced: 'success' }, () => 1);
-    expect(always1).toMatchObject({ natural: 20, success: true });
-    expect(describeDmRoll('Brena', always1)).not.toMatch(/DM decid/i);
+  it('give the outcome the DM decided: a d20 value that gives it, picked at random', () => {
+    // Perception +4 against DC 15: success with 11-20, failure with 1-10
+    expect(forcedNaturals(4, 15, true)).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    expect(forcedNaturals(4, 15, false)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    // Out of reach: only the natural 20 (or 1) does it
+    expect(forcedNaturals(2, 30, true)).toEqual([20]);
+    expect(forcedNaturals(15, 5, false)).toEqual([1]);
+    // One die: rollDie(10) picks among the ten valid values (3rd → 13)
+    const ok = rollAsk(brena, { kind: 'skill', key: 'perception', dc: 15, forced: 'success' }, dice(3));
+    expect(ok).toMatchObject({ rolls: [13], natural: 13, total: 17, success: true });
+    const fail = rollAsk(brena, { kind: 'skill', key: 'perception', dc: 15, forced: 'fail' }, dice(10));
+    expect(fail).toMatchObject({ natural: 10, total: 14, success: false });
+    const always = rollAsk(brena, { kind: 'skill', key: 'perception', dc: 30, forced: 'success' }, dice(1));
+    expect(always).toMatchObject({ natural: 20, success: true });
+    expect(describeDmRoll('Brena', always)).not.toMatch(/DM decid/i);
+  });
+
+  it('with advantage or disadvantage the other die fits the one kept', () => {
+    // Advantage: kept 13, the other 1..13 (rollDie(13) → 5), shown second
+    const adv = rollAsk(brena, { kind: 'skill', key: 'perception', dc: 15, mode: 'advantage', forced: 'success' }, dice(3, 5, 2));
+    expect(adv).toMatchObject({ rolls: [5, 13], natural: 13, mode: 'advantage', success: true });
+    // Disadvantage: kept 4, the other 4..20 (rollDie(17) → 9 → 12), shown first
+    const dis = rollAsk(brena, { kind: 'skill', key: 'perception', dc: 15, mode: 'disadvantage', forced: 'fail' }, dice(4, 9, 1));
+    expect(dis).toMatchObject({ rolls: [4, 12], natural: 4, mode: 'disadvantage', success: false });
+    // Whatever the dice, it is always coherent
+    for (let i = 0; i < 200; i++) {
+      const r = rollAsk(brena, { kind: 'save', key: 'des', dc: 12, mode: i % 2 ? 'advantage' : 'disadvantage', forced: i % 3 ? 'success' : 'fail' }, sides => 1 + Math.floor(Math.random() * sides));
+      expect(r.success).toBe(Boolean(i % 3));
+      expect(r.rolls).toHaveLength(2);
+      expect(r.natural).toBe(i % 2 ? Math.max(...r.rolls) : Math.min(...r.rolls));
+      r.rolls.forEach(v => expect(v >= 1 && v <= 20).toBe(true));
+    }
+    // The DM's word wins over an automatic failure (paralyzed, Dexterity save)
+    const stiff = addCondition(brena, createCondition({ id: 'paralizado', duration: 'permanent' })).creature;
+    expect(rollAsk(stiff, { kind: 'save', key: 'des', dc: 12, forced: 'success' }, dice(1))).toMatchObject({ success: true, autoFail: null });
   });
 
   it('are rolled by their player (or the DM) and leave the list; the line goes to the chronicle', () => {

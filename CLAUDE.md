@@ -124,7 +124,8 @@ Los números de línea son orientativos: confírmalos con grep.
   tiene niebla pero marca lo que los jugadores no han descubierto. Si el DM se desconecta, pausa.
 - **DM humano, tiradas y retoques:** el DM pide tiradas (habilidad, característica o salvación) con CD y
   ventaja/desventaja; el jugador pulsa «Tirar» y el juego tira con su ficha. Si el DM decide el resultado,
-  el juego vuelve a tirar hasta darlo (o usa un 20/1 natural): el jugador ve una tirada normal y el campo
+  el juego elige al azar un valor del d20 que lo da con los modificadores (y el otro dado coherente con
+  ventaja o desventaja; si ninguno sirve, 20/1 natural): el jugador ve una tirada normal y el campo
   `forced` nunca se comparte. Las tiradas secretas y los retoques van al registro privado del DM; los
   retoques se cuentan en la crónica salvo que el DM los haga en silencio. A 0 PG por un retoque, inconsciente
   hasta que lo curen. Con un combate abierto, tiradas y retoques esperan.
