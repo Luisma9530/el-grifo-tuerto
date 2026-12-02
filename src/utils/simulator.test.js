@@ -168,7 +168,7 @@ describe('"Simular N veces"', () => {
 
   it('the simple AI heals below the threshold and attacks the weakest enemy otherwise', () => {
     const hero = setPotions(quickHero({ classId: 'fighter', level: 2, rng: seeded(51) }), 'healing', 1);
-    const { encounter } = startSimulation(hero, bandits(2), dieFrom(seeded(52)));
+    const { encounter } = startSimulation(hero, bandits(2), dieFrom(seeded(52)), { map: false });
     const enc = { ...encounter, actionUsed: false, bonusUsed: false, enemies: encounter.enemies.map((e, i) => ({ ...e, status: 'active', hp: i === 1 ? 1 : e.maxHp })) };
     expect(autoAction(enc, setHp(hero, 1), { healBelow: 0.5 }).type).toBe('potion');
     const attack = autoAction(enc, hero, { healBelow: 0.5 });

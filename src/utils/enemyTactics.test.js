@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   enemyMind, enemyRole, canPanic, pickTarget, planSpells, preferredRangedAttack, engagedWith, spellUsesLeft, turnDamage,
-  describeTarget
+  describeTarget, movementStyle, planEnemyMove, scoreTargets, describeMove, UNREACHABLE
 } from './enemyTactics';
+import { distance } from './battlemap';
 import { getMonster } from './bestiary';
 import { createCondition } from './conditions';
 
@@ -179,5 +180,53 @@ describe('spellcasting creatures', () => {
 
   it('a creature without spells plans nothing', () => {
     expect(planSpells(enc([]), [hero('a')], enemyOf('ogre'), ['a'])).toEqual({ bonus: null, action: null });
+  });
+});
+
+describe('moving on the battle map', () => {
+  const board = tokens => ({
+    v: 1, size: 12, terrain: 'open', obstacles: [],
+    tokens: Object.fromEntries(Object.entries(tokens).map(([uid, [x, y, side]]) => [uid, { x, y, side }]))
+  });
+
+  it('melee creatures close in (flanking when they can); ranged ones and spellcasters with a weak melee keep away', () => {
+    expect(movementStyle(enemyOf('ogre'))).toBe('melee');
+    expect(movementStyle(enemyOf('goblinWarrior'))).toBe('ranged');
+    expect(movementStyle(enemyOf('priest'))).toBe('melee');
+    const map = board({ a: [5, 6, 'hero'], 'wolf-1': [5, 5, 'enemy'], 'wolf-2': [9, 3, 'enemy'] });
+    const plan = planEnemyMove(map, { uid: 'wolf-2', targetUid: 'a', want: 'approach', speed: 8, reach: 1 });
+    expect(plan).toMatchObject({ to: { x: 5, y: 7 }, reason: 'flank', dash: false });
+  });
+
+  it('keeps away: out of every hero\'s reach, within the normal range of its shot', () => {
+    const map = board({ a: [5, 6, 'hero'], g: [5, 5, 'enemy'] });
+    const plan = planEnemyMove(map, { uid: 'g', targetUid: 'a', want: 'keepAway', speed: 6, shot: { normal: 16, long: 64 } });
+    expect(plan.reason).toBe('stepBack');
+    expect(distance(plan.to, { x: 5, y: 6 })).toBeGreaterThan(1);
+    // An opportunity attack is avoided when a free way exists... none here: it is paid
+    const threatened = planEnemyMove(map, { uid: 'g', targetUid: 'a', want: 'keepAway', speed: 6, shot: { normal: 16, long: 64 }, threats: [{ uid: 'a', cell: { x: 5, y: 6 }, reach: 1 }] });
+    expect(threatened.provokes).toEqual(['a']);
+  });
+
+  it('runs when the target is too far, or shoots if it has a ranged attack', () => {
+    const map = board({ a: [0, 11, 'hero'], o: [11, 0, 'enemy'] });
+    expect(planEnemyMove(map, { uid: 'o', targetUid: 'a', want: 'approach', speed: 6, reach: 1 })).toMatchObject({ dash: true, reason: 'dash' });
+    expect(planEnemyMove(map, { uid: 'o', targetUid: 'a', want: 'approach', speed: 6, reach: 1, shot: { normal: 16, long: 64 } })).toMatchObject({ dash: false, shoot: true });
+  });
+
+  it('scores targets with the distance: beasts go for the closest, melee creatures for one they reach this turn', () => {
+    const heroes = [hero('a'), hero('b')];
+    const geo = { speed: 6, style: 'melee', distance: { a: 10, b: 2 }, steps: { a: 9, b: 1 } };
+    expect(pickTarget(enc([]), heroes, enemyOf('wolf'), ['a', 'b'], null, geo)).toMatchObject({ uid: 'b', reason: 'closest' });
+    const wounded = [hero('a', { hp: 10 }), hero('b')];
+    expect(pickTarget(enc([]), wounded, enemyOf('ogre'), ['a', 'b'])).toMatchObject({ uid: 'a' });
+    expect(pickTarget(enc([]), wounded, enemyOf('ogre'), ['a', 'b'], null, geo).uid).toBe('b');
+    expect(scoreTargets(enc([]), heroes, enemyOf('ogre'), ['a'], geo)[0].score).toBeLessThan(-UNREACHABLE + 1);
+  });
+
+  it('describes the moves', () => {
+    expect(describeMove('Ogro', { reason: 'dash' }, false, 'Brega')).toBe('Ogro corre hacia Brega: no le queda acción para atacar.');
+    expect(describeMove('Ogro', { reason: 'approach' }, true, 'Brega')).toBe('Ogro avanza hacia Brega, pero no puede seguir.');
+    expect(describeMove('Ogro', { reason: 'stay' }, false)).toBeNull();
   });
 });

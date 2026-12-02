@@ -28,7 +28,9 @@ const ABILITIES = ['fue', 'des', 'con', 'int', 'sab', 'car'];
 const ACT_KINDS = ['text', 'check', 'attack', 'spell', 'item', 'travel'];
 // What a human DM never does: they direct, the players play their characters
 const DM_NEVER = ['claim', 'vote', 'act', 'create', 'equip', 'levelUp', 'combat'];
-const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn'];
+const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn', 'move', 'dash', 'disengage'];
+/** A square of the battle map (the engine checks it is on the board and reachable). */
+const square = c => (c && typeof c === 'object' && Number.isInteger(c.x) && Number.isInteger(c.y) && c.x >= 0 && c.y >= 0 && c.x < 32 && c.y < 32 ? { x: c.x, y: c.y } : null);
 
 // eslint-disable-next-line no-control-regex -- control characters are what it removes
 const str = (value, max) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
@@ -144,6 +146,12 @@ export function sanitizeIntent(raw) {
       if (a.spellId != null) { if (!id(a.spellId)) return bad; action.spellId = a.spellId; }
       if (a.itemId != null) { if (!id(a.itemId)) return bad; action.itemId = a.itemId; }
       if (a.raging === true) action.raging = true;
+      if (a.type === 'move') {
+        // Moving a token on the battle map: just the square
+        const to = square(a.to);
+        if (!to) return bad;
+        action.to = to;
+      }
       if (a.type === 'equip') {
         const hands = a.hands && typeof a.hands === 'object' ? a.hands : {};
         if ((hands.main != null && !id(hands.main)) || (hands.off != null && !id(hands.off))) return bad;
@@ -250,6 +258,8 @@ export function applyIntent(room, game, playerId, intent) {
       if (!known(intent.characterId)) return { ok: false, error: 'Ese personaje no está en el grupo.' };
       if (!canControl(room, playerId, intent.characterId)) return { ok: false, error: `No controlas a ${nameOf(intent.characterId)}.` };
       if (sceneOf(intent.characterId).inCombat) return { ok: false, error: 'En combate se juega por turnos: espera al turno de tu personaje.' };
+      // A finished fight still on screen: the story goes on once it is closed
+      if (sceneOf(intent.characterId).finished) return { ok: false, error: 'El combate ha terminado: espera a que se cierre para seguir con la historia.' };
       if (intent.kind === 'travel') {
         if (!game.apart && playerId !== room.hostId) return { ok: false, error: 'Los viajes del grupo los decide el anfitrión.' };
         if (!(game.nodeIds || []).includes(intent.payload.nodeId)) return { ok: false, error: 'Ese lugar no está en el mapa.' };
@@ -282,6 +292,8 @@ export function applyIntent(room, game, playerId, intent) {
           ? 'En combate, cambia de arma desde la vista de combate en tu turno: gasta tu acción.'
           : 'Sube de nivel cuando acabe el combate.' };
       }
+      // A finished fight still on screen (a lost one applies its rescue when it is closed)
+      if (sceneOf(intent.characterId).finished) return { ok: false, error: 'El combate ha terminado: espera a que se cierre.' };
       const { type, ...rest } = intent;
       return { ok: true, room, direct: { kind: type, ...rest } };
     }

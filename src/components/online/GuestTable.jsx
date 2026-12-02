@@ -247,6 +247,7 @@ export default function GuestTable({ code, name, kind, onLeave }) {
             onUseItem={actFor(acts.item)}
             busy={false}
             inCombat={inCombat}
+            fight={encounter}
             atTavern={isAtTavern(sceneWorldView)}
           />
         </div>

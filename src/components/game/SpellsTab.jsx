@@ -37,6 +37,7 @@ function SpellList({ title, rows, onCast, busy }) {
             <button
               onClick={() => onCast(spell.id)}
               disabled={busy || Boolean(spell.blocked)}
+              title={spell.blocked || undefined}
               className="px-2.5 py-1 rounded bg-purple-700 hover:bg-purple-600 disabled:bg-stone-800 disabled:text-stone-500 text-white text-xs font-bold shrink-0 transition-colors shadow-sm"
             >
               Lanzar
@@ -49,7 +50,7 @@ function SpellList({ title, rows, onCast, busy }) {
 }
 
 /** Spells tab of the character sheet: slots, target, cantrips and prepared spells. */
-export default function SpellsTab({ character, onCastSpell, onRest, busy, partyNames = [], restCost, partySize = 1 }) {
+export default function SpellsTab({ character, onCastSpell, onRest, busy, partyNames = [], restCost, partySize = 1, restLocked = null, castLocked = null }) {
   const [target, setTarget] = useState('');
   const rows = spellRows(character);
   const slots = slotTable(character.spellcasting);
@@ -111,12 +112,12 @@ export default function SpellsTab({ character, onCastSpell, onRest, busy, partyN
         )}
       </div>
 
-      <SpellList title="Trucos (a voluntad):" rows={rows.filter(s => s.level === 0)} onCast={cast} busy={busy} />
+      <SpellList title="Trucos (a voluntad):" rows={rows.filter(s => s.level === 0)} onCast={cast} busy={busy || Boolean(castLocked)} />
       {levels.map(level => (
-        <SpellList key={level} title={`Conjuros de nivel ${level}:`} rows={rows.filter(s => s.level === level)} onCast={cast} busy={busy} />
+        <SpellList key={level} title={`Conjuros de nivel ${level}:`} rows={rows.filter(s => s.level === level)} onCast={cast} busy={busy || Boolean(castLocked)} />
       ))}
 
-      <RestButtons character={character} onRest={onRest} busy={busy} cost={restCost} partySize={partySize} />
+      <RestButtons character={character} onRest={onRest} busy={busy} cost={restCost} partySize={partySize} locked={restLocked} />
     </div>
   );
 }

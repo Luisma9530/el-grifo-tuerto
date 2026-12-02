@@ -10,11 +10,15 @@
 // - "Simular N veces": an AI plays the heroes (weapons, cantrips, spells with
 //   slots, healing and control; see simulatorAI.js) and the win rate is
 //   reported, with how the AI played, to balance encounters.
+// - Every practice fight is played on a battle map (battlemap.js) like the
+//   campaign's, with the terrain the creatures live in (their bestiary tags);
+//   `map: false` plays it without one (the old way).
 
 import {
   createEncounter, runEnemyTurns, playerAction, isPlayerTurn, currentHeroUid, PLAYER, addOpening, openingPending
 } from './encounter';
 import { detectOpeningStrike } from './surprise';
+import { terrainFor } from './battlemap';
 import { slotTable, getSpell } from './spellcasting';
 import { autoAction, bestAttack } from './simulatorAI';
 import { normalizeEquipment } from './equipment';
@@ -152,15 +156,17 @@ export const SIM_SURPRISE = [
 /**
  * Start a practice fight (the enemies that won initiative act first).
  * @param {object | object[]} party  one hero or up to four
- * @param {{ surprise?: 'none' | 'enemies' | 'heroes' }} [options]
+ * @param {{ surprise?: 'none' | 'enemies' | 'heroes', map?: boolean, seed?: number }} [options]
+ *   map: play on a battle map (default); seed: the board (the same seed, the same board)
  *   'enemies': every enemy is surprised and the first hero plays an opening
  *   strike before the initiative (chosen in the combat view); 'heroes': the whole party is ambushed
  * @returns {{ encounter, heroes, character }}
  */
-export function startSimulation(party, groups, rollDie, { surprise = 'none' } = {}) {
+export function startSimulation(party, groups, rollDie, { surprise = 'none', map = true, seed = null } = {}) {
   const heroes = Array.isArray(party) ? simulatorParty(party) : simulatorHero(party);
   const side = ['enemies', 'heroes'].includes(surprise) ? surprise : null;
-  let encounter = { ...createEncounter(groups, heroes, rollDie, { surprise: side ? { side } : null }), simulation: true };
+  const battlefield = map ? { terrain: terrainFor({ tags: groups.flatMap(g => g.monster?.tags || []) }), ...(Number.isFinite(seed) ? { seed } : {}) } : null;
+  let encounter = { ...createEncounter(groups, heroes, rollDie, { surprise: side ? { side } : null, battlefield }), simulation: true };
   // The first hero opens; the weapon in hand and a lone target come preselected
   if (side === 'enemies') encounter = addOpening(encounter, heroes, detectOpeningStrike('', heroes[0], encounter.enemies) || { heroUid: heroes[0]?.id || PLAYER });
   if (openingPending(encounter)) return { encounter, heroes, character: heroes[0] };
@@ -214,15 +220,23 @@ export { autoAction, bestAttack };
  */
 export function autoFight(party, groups, rollDie, options = {}) {
   const single = !Array.isArray(party);
-  let { encounter, heroes } = startSimulation(party, groups, rollDie, { surprise: options.surprise });
+  let { encounter, heroes } = startSimulation(party, groups, rollDie, { surprise: options.surprise, map: options.map !== false, seed: options.seed });
   const ai = { casts: {}, slots: 0, heals: 0, revives: 0, controls: 0 };
   let guard = 0;
-  while (encounter.status === 'active' && guard++ < 800) {
+  while (encounter.status === 'active' && guard++ < 3000) {
     if (!isPlayerTurn(encounter)) break;
     const uid = currentHeroUid(encounter);
     const hero = heroes.find(h => (h.id || PLAYER) === uid) || heroes[0];
     const input = single ? heroes[0] : heroes;
-    const action = autoAction(encounter, hero, { ...options, allies: heroes });
+    const { moveTo, ...action } = autoAction(encounter, hero, { ...options, allies: heroes });
+    // On a battle map it walks to where it acts from first (opportunity attacks may stop it)
+    if (moveTo) {
+      const moved = playerAction(encounter, input, { type: 'move', to: moveTo }, rollDie);
+      if (moved.ok) {
+        ({ encounter, heroes } = moved);
+        continue;
+      }
+    }
     let result = playerAction(encounter, input, action, rollDie);
     if (result.ok && action.type === 'spell') {
       const after = result.heroes.find(h => (h.id || PLAYER) === uid) || result.heroes[0];
@@ -255,14 +269,15 @@ export const dieFrom = rng => sides => 1 + Math.floor(rng() * sides);
  *   ai: how the AI played, per fight on average:
  *   { topSpells: [{ name, perFight }] (up to 3), avgCasts, avgSlots, avgHeals, avgRevives, avgControls }
  */
-export function simulateMany(party, groups, runs = 100, { rng = Math.random, healBelow = 0.35, surprise = 'none', useSlots = true } = {}) {
+export function simulateMany(party, groups, runs = 100, { rng = Math.random, healBelow = 0.35, surprise = 'none', useSlots = true, map = true } = {}) {
   const n = Math.max(1, Math.min(1000, Math.round(Number(runs) || 1)));
   const rollDie = dieFrom(rng);
   const totals = { victory: 0, defeat: 0, fled: 0, timeout: 0, rounds: 0, hpLeft: 0, potions: 0, fallen: 0, slots: 0, heals: 0, revives: 0, controls: 0 };
   const casts = {};
   for (let i = 0; i < n; i++) {
     const start = Array.isArray(party) ? simulatorParty(party) : simulatorHero(party);
-    const { encounter, heroes: end, ai } = autoFight(start, groups, rollDie, { healBelow, surprise, useSlots });
+    const seed = Math.floor(rng() * 4294967296);
+    const { encounter, heroes: end, ai } = autoFight(start, groups, rollDie, { healBelow, surprise, useSlots, map, seed });
     Object.entries(ai.casts).forEach(([name, times]) => { casts[name] = (casts[name] || 0) + times; });
     ['slots', 'heals', 'revives', 'controls'].forEach(key => { totals[key] += ai[key]; });
     totals[encounter.status] = (totals[encounter.status] || 0) + 1;

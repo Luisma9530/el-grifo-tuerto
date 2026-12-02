@@ -15,16 +15,29 @@
 //   (STICKY_MARGIN), so it doesn't zigzag every turn. When several heroes tie
 //   for the best score, a die picks one of them (the only die of this file).
 //
-// Movement: the game has no map or positions, so "moving" is an intent:
+// Movement on the battle map (battlemap.js; planEnemyMove, rolled by encounter.js):
 //   - Role (enemyRole): 'caster' (has spells in data/monsterSpells.js), 'ranged'
 //     (its ranged attack is about as good as its melee one: shootsFromAfar) or 'melee'.
-//   - A creature that shoots from afar uses its ranged attack instead of closing
-//     in, unless its target is prone (ranged attacks against a prone creature
-//     have Disadvantage) and it has a melee attack.
-//   - A creature a hero engaged in melee (engagedWith) steps back before it
-//     shoots or casts an area or control spell (logged).
-//   - Melee creatures "surround" a hero by ganging up on the same target (cunning
-//     minds); there is no flanking bonus, only the focus.
+//     The movement style (movementStyle) follows its attacks: 'ranged' creatures
+//     (and casters whose attacks are ranged, like the Mage) keep their distance;
+//     the rest (the Priest with its mace too) close in. Area and control spells
+//     reach across the board, so casting doesn't make anyone step back.
+//   - 'approach': it walks to a square from which it reaches its target, the one
+//     that flanks it with an ally if it can, and avoiding opportunity attacks. A
+//     target out of reach this turn makes it run (Dash) towards it, or shoot if
+//     it has a ranged attack.
+//   - 'keepAway': it stays (or gets) within the normal range of its shot, out of
+//     the heroes' reach, as far from them as it can: an archer engaged in melee
+//     steps back (taking the opportunity attacks it must) and then shoots
+//     without the Disadvantage of a hostile at its side. If it can't get free and
+//     has a melee attack, it uses that instead of shooting at Disadvantage.
+//   - Targets (scoreTargets with `geo`): bestial minds go for the hero closest on
+//     the board; melee creatures prefer a hero they can reach this turn (and the
+//     nearer the better); ranged ones mind the distance a little.
+//   Without a map (older fights): a creature that shoots from afar uses its ranged
+//   attack unless its target is prone and it has a melee attack, and one engaged
+//   in melee by a hero (engagedWith) "steps back" before it shoots (only logged).
+//   Cunning melee creatures still gang up on the hero their allies already fight.
 //
 // Spells (planSpells): uses per fight from data/monsterSpells.js (`spellUses` on
 // the enemy, filled lazily so older saves work). Heal an ally (or itself) at half
@@ -39,6 +52,7 @@
 import { monsterSpells } from '../data/monsterSpells';
 import { parseDice } from './spellcasting';
 import { hasCondition, isIncapacitated, conditionsOf } from './conditions';
+import { positionOf, distance, movementOptions, distanceField } from './battlemap';
 
 const heroId = hero => hero?.id || 'player';
 const hpOf = c => Math.max(0, Number(c?.hp) || 0);
@@ -126,7 +140,33 @@ const alliesOn = (encounter, enemy, uid) => (encounter?.enemies || [])
  * main reason, for the log.
  * @returns {{ uid, score, reason }[]} in party order
  */
-export function scoreTargets(encounter, heroes, enemy, candidates) {
+export function scoreTargets(encounter, heroes, enemy, candidates, geo = null) {
+  const scored = scoreWithoutMap(encounter, heroes, enemy, candidates);
+  if (!geo) return scored;
+  const mind = enemyMind(enemy);
+  return scored.map(s => {
+    const steps = geo.steps?.[s.uid] ?? Infinity;
+    const far = geo.distance?.[s.uid] ?? 0;
+    let { score, reason } = s;
+    if (mind === 'bestial') {
+      // The closest one on the board, not the one that engaged it
+      const engaged = enemy.engagedBy === s.uid ? 60 : 0;
+      score = score - engaged + Math.max(0, 60 - 10 * Math.min(steps, 6));
+      if (enemy.targetUid !== s.uid) reason = 'closest';
+    }
+    if (geo.style === 'ranged') score -= 0.5 * far;
+    else {
+      score -= 1.5 * Math.min(steps, 20);
+      if (steps > geo.speed) score -= UNREACHABLE;
+    }
+    return { ...s, score, reason };
+  });
+}
+
+/** What a hero out of reach this turn costs a melee creature (it prefers one it can hit now). */
+export const UNREACHABLE = 40;
+
+function scoreWithoutMap(encounter, heroes, enemy, candidates) {
   const mind = enemyMind(enemy);
   const role = enemyRole(enemy);
   const damage = turnDamage(enemy);
@@ -169,9 +209,9 @@ const TIE = 1e-6;
  * @param {(sides: number) => number} [rollDie]
  * @returns {{ uid, reason, switched: boolean } | null}
  */
-export function pickTarget(encounter, heroes, enemy, candidates, rollDie = null) {
+export function pickTarget(encounter, heroes, enemy, candidates, rollDie = null, geo = null) {
   if (!candidates.length) return null;
-  const scored = scoreTargets(encounter, heroes, enemy, candidates);
+  const scored = scoreTargets(encounter, heroes, enemy, candidates, geo);
   const top = Math.max(...scored.map(s => s.score));
   const current = scored.find(s => s.uid === enemy.targetUid);
   // It keeps its target unless another is clearly better (no die for that)
@@ -214,12 +254,114 @@ export function engagedWith(enemy, heroes) {
  * choice (null: let the usual choice stand). It shoots unless the hero is prone
  * and it has a melee attack.
  */
-export function preferredRangedAttack(enemy, hero, usable) {
+export function preferredRangedAttack(enemy, hero, usable, { hostileAtSide = false } = {}) {
   if (!shootsFromAfar(enemy)) return null;
   const ranged = usable.filter(a => a.kind === 'ranged');
   if (!ranged.length) return null;
-  if (hasCondition(hero, 'derribado') && usable.some(a => a.kind === 'melee')) return null;
+  const melee = usable.some(a => a.kind === 'melee');
+  if (hasCondition(hero, 'derribado') && melee) return null;
+  // On the map, a hostile at its side would give its shots Disadvantage: it hits instead
+  if (hostileAtSide && melee) return null;
   return ranged.reduce((b, a) => (attackAverage(a) > attackAverage(b) ? a : b));
+}
+
+/** How a creature moves on the battle map: 'ranged' keeps its distance, 'melee' closes in. */
+export const movementStyle = enemy => (shootsFromAfar(enemy) ? 'ranged' : 'melee');
+
+/** Its best melee attack (opportunity attacks), or null. */
+export function bestMeleeAction(enemy) {
+  const melee = (enemy?.actions || []).filter(a => a.kind === 'melee');
+  return melee.length ? melee.reduce((b, a) => (attackAverage(a) > attackAverage(b) ? a : b)) : null;
+}
+
+/** What an opportunity attack costs in a move plan (so it avoids them when it can). */
+export const PROVOKE_COST = 40;
+const FLANK_BONUS = 25;
+
+/**
+ * Where a creature moves this turn on the battle map (see the top of the file).
+ * @param map  the battle map
+ * @param {{ uid, targetUid, want: 'approach'|'keepAway', speed, reach, shot?: { normal, long } | null,
+ *           threats: { uid, cell, reach }[], canAct: (uid) => boolean }} o
+ *   reach: squares it must be within to attack in melee (or use its abilities)
+ *   shot: the range of its ranged attack (keepAway: required; approach: lets it shoot when it can't reach)
+ * @returns {{ path: {x,y}[] | null, to, targetUid, reason: 'stay'|'approach'|'flank'|'dash'|'stepBack'|'reposition'|'closer',
+ *             dash: boolean, shoot: boolean, provokes: string[] }}
+ *   dash: it runs and has no action left; shoot: it can't reach and shoots instead
+ */
+export function planEnemyMove(map, { uid, targetUid, want, speed, reach = 1, shot = null, threats = [], canAct = () => true }) {
+  const here = positionOf(map, uid);
+  const target = positionOf(map, targetUid);
+  const stay = { path: null, to: here, targetUid, reason: 'stay', dash: false, shoot: false, provokes: [] };
+  if (!here || !target) return stay;
+  const passable = u => !canAct(u);
+  const options = [...movementOptions(map, uid, { steps: speed, threats, canPass: passable }).values()];
+  const result = (o, reason, extra = {}) => (o.steps ? { path: o.path, to: o.cell, targetUid, reason, dash: false, shoot: false, provokes: o.provokes, ...extra } : { ...stay, ...extra });
+  const heroes = Object.entries(map.tokens).filter(([u, t]) => t.side !== map.tokens[uid]?.side && canAct(u)).map(([, t]) => t);
+  const flanks = cell => {
+    if (distance(cell, target) !== 1) return false;
+    const opposite = { x: 2 * target.x - cell.x, y: 2 * target.y - cell.y };
+    const ally = Object.entries(map.tokens).find(([u, t]) => u !== uid && t.x === opposite.x && t.y === opposite.y);
+    return Boolean(ally) && ally[1].side === map.tokens[uid].side && canAct(ally[0]);
+  };
+
+  if (want === 'keepAway' && shot) {
+    const scoreOf = o => {
+      const d = distance(o.cell, target);
+      if (d > shot.long) return -Infinity;
+      const nearest = Math.min(...heroes.map(h => distance(o.cell, h)));
+      return (nearest <= 1 ? -60 : 0) + (d <= shot.normal ? 30 : 0) - PROVOKE_COST * o.provokes.length
+        + 2 * Math.min(4, nearest - 1) + (o.steps === 0 ? 3 : 0) - 0.2 * o.steps;
+    };
+    const best = options.map(o => ({ o, s: scoreOf(o) })).sort((a, b) => b.s - a.s)[0];
+    if (best && best.s > -Infinity) {
+      const wasClose = heroes.some(h => distance(here, h) <= 1);
+      return result(best.o, wasClose && heroes.every(h => distance(best.o.cell, h) > 1) ? 'stepBack' : 'reposition');
+    }
+    // Out of range from everywhere: it closes in until it can shoot
+    return closer(map, uid, options, target, shot.long, result, 'closer');
+  }
+
+  // Approach: a square from which it reaches the target
+  const inReach = options.filter(o => distance(o.cell, target) <= reach);
+  if (inReach.length) {
+    const scoreOf = o => -PROVOKE_COST * o.provokes.length + (flanks(o.cell) ? FLANK_BONUS : 0) - 0.5 * o.steps + (o.steps === 0 ? 2 : 0);
+    const best = inReach.map(o => ({ o, s: scoreOf(o) })).sort((a, b) => b.s - a.s)[0].o;
+    return result(best, flanks(best.cell) && best.steps ? 'flank' : 'approach');
+  }
+  // Too far: shoot if it can, otherwise run (Dash: twice the movement, no attack)
+  if (shot && options.some(o => distance(o.cell, target) <= shot.long)) {
+    const near = closer(map, uid, options, target, reach, result, 'closer');
+    const canShootFrom = near.to && distance(near.to, target) <= shot.long;
+    return canShootFrom ? { ...near, shoot: true } : { ...stay, shoot: true };
+  }
+  const running = [...movementOptions(map, uid, { steps: speed * 2, threats, canPass: passable }).values()];
+  const plan = closer(map, uid, running, target, reach, result, 'dash');
+  return plan.path ? { ...plan, dash: true } : plan;
+}
+
+/** The option that leaves it closest (walking) to being within `within` squares of the target. */
+function closer(map, uid, options, target, within, result, reason) {
+  const field = distanceField(map, c => distance(c, target) <= within);
+  const far = o => field.at(o.cell);
+  const best = [...options].sort((a, b) => far(a) - far(b) || a.provokes.length - b.provokes.length || a.steps - b.steps)[0];
+  return best ? result(best, reason) : result({ steps: 0 }, reason);
+}
+
+/** Log line for a creature's move (null when there is nothing worth saying). */
+export function describeMove(name, plan, stopped, targetName) {
+  const to = targetName ? ` hacia ${targetName}` : '';
+  const texts = {
+    approach: `${name} avanza${to}.`,
+    flank: `${name} rodea${targetName ? ` a ${targetName}` : ''} para flanquearlo con un compañero.`,
+    dash: `${name} corre${to}: no le queda acción para atacar.`,
+    stepBack: `${name} se aparta del cuerpo a cuerpo para atacar desde lejos.`,
+    reposition: `${name} busca una posición mejor desde la que disparar.`,
+    closer: `${name} se acerca${to}.`
+  };
+  const text = texts[plan.reason];
+  if (!text) return null;
+  return stopped ? text.replace(/\.$/, ', pero no puede seguir.') : text;
 }
 
 /** Uses left of each spell of a creature (`spellUses`, or the full count). */

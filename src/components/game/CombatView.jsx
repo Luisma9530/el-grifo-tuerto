@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FlaskConical, Footprints, Shield, Skull, Swords, Wand2, Heart, Flag, Hand, Unlock, Brain, Zap } from 'lucide-react';
+import { FlaskConical, Footprints, Shield, Skull, Swords, Wand2, Heart, Flag, Hand, Unlock, Brain, Zap, Wind, Undo2 } from 'lucide-react';
 import { attackOptions, damageLabel, rageBonus } from '../../utils/combat';
 import { spellRows, spellSummary } from '../../utils/spellcasting';
 import { formatModifier } from '../../utils/characterBuilder';
-import { activeEnemies, isPlayerTurn, escapableCondition, escapeBonus, currentHeroUid, concentrationOf, openingPending, OFFENSIVE_KINDS } from '../../utils/encounter';
+import { activeEnemies, isPlayerTurn, escapableCondition, escapeBonus, currentHeroUid, concentrationOf, openingPending, OFFENSIVE_KINDS, mapChoices } from '../../utils/encounter';
+import BattleMap from './BattleMap';
 import { speedZeroReason, conditionName } from '../../utils/conditions';
 import ConditionBadges from './ConditionBadges';
 import { normalizeEquipment, fleeDC } from '../../utils/equipment';
@@ -17,7 +18,8 @@ const LOG_COLORS = {
   duncan: 'text-amber-100/90 italic font-serif', injury: 'text-red-400 font-bold',
   condition: 'text-fuchsia-300', conditionEnd: 'text-teal-300', herodown: 'text-red-300 font-semibold',
   surprise: 'text-orange-300 font-semibold', opening: 'text-yellow-200 font-semibold',
-  tactic: 'text-orange-200/80 italic', enemyHeal: 'text-rose-300', enemySpell: 'text-red-300 font-semibold'
+  tactic: 'text-orange-200/80 italic', enemyHeal: 'text-rose-300', enemySpell: 'text-red-300 font-semibold',
+  move: 'text-stone-500'
 };
 
 const ACTION_TABS = [
@@ -188,6 +190,12 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
   const actionUsed = Boolean(encounter.actionUsed);
   // Attack, spell, change gear, dodge or flee: one per turn
   const canAct = playerTurn && !actionUsed;
+  // The battle map: where the hero of this turn can go and whom they reach
+  const hasMap = Boolean(encounter.map);
+  const choices = hasMap && !over ? mapChoices(encounter, heroes) : null;
+  const reachOf = choices && targetUid ? choices.inReach[targetUid] : null;
+  const outOfReach = optionId => Boolean(choices) && !opening && Boolean(targetUid) && !(reachOf?.optionIds || []).includes(optionId);
+  const canMove = playerTurn && !opening && Boolean(choices?.left) && !stuck;
 
   return (
     <div className="h-full flex flex-col bg-[radial-gradient(ellipse_at_top,_#1d1018_0%,_#0b0a0e_100%)]">
@@ -216,6 +224,20 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+        {/* The battle map */}
+        {hasMap && (
+          <BattleMap
+            encounter={encounter}
+            heroes={heroes}
+            choices={choices}
+            turnUid={over || !isPlayerTurn(encounter) ? null : turnUid}
+            targetUid={targetUid}
+            onSelectTarget={setTargetUid}
+            onMove={canMove ? to => onAction({ type: 'move', to }) : null}
+            nameOf={nameOf}
+          />
+        )}
+
         {/* Enemies */}
         <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
           {encounter.enemies.map(enemy => (
@@ -287,7 +309,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
               </div>
               <span className={`basis-full sm:basis-auto sm:shrink-0 max-w-full sm:ml-auto sm:text-right text-[11px] font-mono ${playerTurn ? 'text-amber-300' : 'text-stone-500'}`}>
                 {playerTurn
-                  ? `${group ? `Turno de ${character.name}` : 'Tu turno'} · objetivo: ${living.find(e => e.uid === targetUid)?.name || '—'}${bonusUsed ? ' · acción adicional usada' : ''}`
+                  ? `${group ? `Turno de ${character.name}` : 'Tu turno'} · objetivo: ${living.find(e => e.uid === targetUid)?.name || '—'}${reachOf ? ' (a tu alcance)' : choices && targetUid && !opening ? ' (fuera de alcance)' : ''}${bonusUsed ? ' · acción adicional usada' : ''}`
                   : waitingFor && isPlayerTurn(encounter) ? `Turno de ${character.name} · lo juega ${waitingFor}` : 'Los enemigos actúan…'}
               </span>
             </div>
@@ -310,12 +332,16 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
               </div>
             )}
 
-            {playerTurn && (actionUsed || bonusUsed) && (
+            {playerTurn && !opening && (actionUsed || bonusUsed || hasMap) && (
               <div className="mb-2 p-2 rounded-lg bg-sky-950/30 border border-sky-800/50 flex items-center justify-between gap-2">
                 <p className="text-[11px] text-sky-200">
                   {actionUsed
-                    ? 'Ya has hecho tu acción. Aún puedes beber una poción (acción adicional, pestaña «Otras») o terminar el turno.'
-                    : 'Has bebido una poción (acción adicional). Ahora haz tu acción: atacar, un conjuro, esquivar, huir o cambiar de equipo.'}
+                    ? `Ya has hecho tu acción. Aún puedes ${canMove ? 'moverte por el tablero, ' : ''}beber una poción (acción adicional, pestaña «Otras») o terminar el turno.`
+                    : bonusUsed
+                      ? 'Has bebido una poción (acción adicional). Ahora haz tu acción: atacar, un conjuro, esquivar, huir o cambiar de equipo.'
+                      : canMove
+                        ? 'Muévete pulsando una casilla verde del tablero (no gasta tu acción) y ataca a quien tengas a tu alcance.'
+                        : 'Haz tu acción o termina el turno.'}
                 </p>
                 <button onClick={() => onAction({ type: 'endTurn' })}
                   className="px-2.5 py-1 rounded-lg bg-sky-700 hover:bg-sky-600 text-stone-50 text-[11px] font-bold shrink-0">
@@ -353,11 +379,11 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
                     <p className="sm:col-span-2 text-[11px] text-stone-500">No tienes con qué atacar: cambia de equipo en la pestaña «Equipo» (gasta tu acción).</p>
                   )}
                   {attackOptions(character).map(option => (
-                    <button key={option.id} disabled={!canAct || !targetUid}
+                    <button key={option.id} disabled={!canAct || !targetUid || outOfReach(option.id)}
                       onClick={() => act({ type: 'attack', optionId: option.id, raging })}
                       className={`text-left p-2 rounded-lg bg-[#1b1420] border hover:border-red-600/60 disabled:opacity-40 ${suggested('attack', option.id) ? 'border-yellow-500/70 ring-1 ring-yellow-500/40' : 'border-stone-800'}`}>
                       <span className="block text-xs font-semibold text-stone-100">{option.itemName}</span>
-                      <span className="block text-[10px] font-mono text-stone-400">{formatModifier(option.attackBonus)} · {damageLabel(option)} {option.type}</span>
+                      <span className="block text-[10px] font-mono text-stone-400">{formatModifier(option.attackBonus)} · {damageLabel(option)} {option.type}{outOfReach(option.id) ? ' · fuera de alcance' : ''}</span>
                     </button>
                   ))}
                 </div>
@@ -402,6 +428,20 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
                       <span className="text-xs text-stone-100">{ally ? `Dar ${item.name} a ${ally.name}` : item.name}{item.uses !== undefined ? ` (${item.uses})` : ''} <span className="text-stone-500">· {healingDice(item)} PG · acción adicional</span></span>
                     </button>
                   ))}
+                  {hasMap && (
+                    <>
+                      <button disabled={!canAct || Boolean(stuck)} onClick={() => act({ type: 'dash' })}
+                        className="text-left p-2 rounded-lg bg-[#141a16] border border-stone-800 hover:border-emerald-600/60 disabled:opacity-40 flex items-center gap-2">
+                        <Wind className="w-4 h-4 text-emerald-300" />
+                        <span className="text-xs text-stone-100">Correr <span className="text-stone-500">· el doble de movimiento este turno · gasta tu acción</span></span>
+                      </button>
+                      <button disabled={!canAct || Boolean(stuck) || choices?.disengaged} onClick={() => act({ type: 'disengage' })}
+                        className="text-left p-2 rounded-lg bg-[#141618] border border-stone-800 hover:border-teal-600/60 disabled:opacity-40 flex items-center gap-2">
+                        <Undo2 className="w-4 h-4 text-teal-300" />
+                        <span className="text-xs text-stone-100">Retirada <span className="text-stone-500">· alejarte sin ataques de oportunidad · gasta tu acción</span></span>
+                      </button>
+                    </>
+                  )}
                   <button disabled={!canAct} onClick={() => act({ type: 'dodge' })}
                     className="text-left p-2 rounded-lg bg-[#16161c] border border-stone-800 hover:border-stone-500 disabled:opacity-40 flex items-center gap-2">
                     <Shield className="w-4 h-4 text-stone-300" />

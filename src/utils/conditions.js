@@ -197,15 +197,20 @@ const charmers = creature => conditionsOf(creature).filter(c => c.id === 'encant
 /**
  * Advantage and disadvantage of an attack roll from the conditions of both sides.
  * @param {object} attacker / target  creatures (hero or enemy) with `conditions`
- * @param {{ ranged?: boolean, targetUid?: string, dodging?: boolean }} options
- *   ranged: the attack is made from a distance (a melee attack is always within 1,5 m here)
+ * @param {{ ranged?: boolean, targetUid?: string, dodging?: boolean, adjacent?: boolean | null, position?: object }} options
+ *   ranged: the attack is made from a distance (without a battle map a melee attack is always within 1,5 m)
  *   dodging: the target took the Dodge action (lost when incapacitated or at speed 0)
+ *   adjacent: on a battle map, whether the attacker is within 1,5 m of the target (prone
+ *     and the automatic critical depend on it); null without a map (then: not ranged)
+ *   position: { advantage: string[], disadvantage: string[] } from the battle map
+ *     (flanking, long range, a hostile at your side: see battlemap.js)
  * @returns {{ advantage: string[], disadvantage: string[], autoCrit: boolean, penalty: number, blocked: string | null }}
  *   blocked: why the attacker cannot attack this target at all (charmed by it)
  */
-export function attackModifiers(attacker, target, { ranged = false, targetUid = null, dodging = false } = {}) {
-  const advantage = [];
-  const disadvantage = [];
+export function attackModifiers(attacker, target, { ranged = false, targetUid = null, dodging = false, adjacent = null, position = null } = {}) {
+  const advantage = [...(position?.advantage || [])];
+  const disadvantage = [...(position?.disadvantage || [])];
+  const close = adjacent ?? !ranged;
   const mine = activeIds(attacker);
   const theirs = activeIds(target);
 
@@ -219,12 +224,12 @@ export function attackModifiers(attacker, target, { ranged = false, targetUid = 
   if (theirs.has('invisible')) disadvantage.push('objetivo invisible');
   ['paralizado', 'aturdido', 'inconsciente', 'petrificado', 'apresado'].forEach(id => { if (theirs.has(id)) advantage.push(`objetivo ${lower(id)}`); });
   if (theirs.has('derribado')) {
-    if (ranged) disadvantage.push('objetivo derribado, a distancia');
-    else advantage.push('objetivo derribado');
+    if (close) advantage.push('objetivo derribado');
+    else disadvantage.push('objetivo derribado, a distancia');
   }
   if (dodging && !theirs.has('incapacitado') && !speedZeroReason(target)) disadvantage.push('el objetivo esquiva');
 
-  const autoCrit = !ranged && (theirs.has('paralizado') || theirs.has('inconsciente'));
+  const autoCrit = close && (theirs.has('paralizado') || theirs.has('inconsciente'));
   const blocked = targetUid && charmers(attacker).includes(targetUid) ? 'está encantado por su objetivo' : null;
   return { advantage: [...new Set(advantage)], disadvantage: [...new Set(disadvantage)], autoCrit, penalty: d20Penalty(attacker), blocked };
 }
