@@ -70,6 +70,22 @@ describe('PartyPanel', () => {
     expect(container.textContent).toMatch(/Cerveza Negra/);
   });
 
+  it('a lost fight still on screen closes rests and the tavern until it is closed', () => {
+    let rested = 0;
+    render({ atTavern: true, fight: { status: 'defeat' }, onRest: () => { rested += 1; } });
+    click(button('Descanso'));
+    const short = button('Descanso corto');
+    const long = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Descanso largo'));
+    expect(short.disabled).toBe(true);
+    expect(long.disabled).toBe(true);
+    click(short);
+    expect(rested).toBe(0);
+    expect(container.textContent).toMatch(/No se puede descansar en mitad de un combate/);
+    expect(container.textContent).toMatch(/Volver a la crónica/);
+    const beer = [...container.querySelectorAll('button')].find(b => /\d+ po$/.test(b.textContent.trim()) && b.title.includes('Duncan'));
+    expect(beer.disabled).toBe(true);
+  });
+
   it('in a fight only the party shows; the sheet opens on demand', () => {
     render({ inCombat: true });
     expect(container.querySelector('[aria-label="Miembros del grupo"]')).not.toBeNull();

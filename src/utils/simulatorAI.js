@@ -25,8 +25,19 @@
 //    enemy that is dangerous and not almost dead, with at least a 35 % chance,
 //    and never while the hero keeps up a concentration spell that still holds
 //    someone (casting another one would end it).
+//  - The battle map: each weapon or spell attack is weighed from every square
+//    the hero can walk to this turn (flanking, long range, a hostile at the
+//    shooter's side), minus the opportunity attacks the walk would provoke
+//    (AI_TUNING.provokeShare of that enemy's round); the action then carries
+//    `moveTo` and autoFight walks there first. With nothing in reach it walks
+//    (or runs) towards the nearest enemy; a potion for a fallen ally needs to
+//    stand next to them.
 
-import { activeEnemies, openingPending, escapableCondition, concentrationOf, enemySaveBonus, heroUid } from './encounter';
+import {
+  activeEnemies, openingPending, escapableCondition, concentrationOf, enemySaveBonus, heroUid, mapChoices, canActIn,
+  currentHeroUid, heroSpeedSquares
+} from './encounter';
+import { attackGeometry, optionRange, positionOf, moveToken, distanceField, distance } from './battlemap';
 import { attackOptions, attacksPerAction, sneakAttackDice } from './combat';
 import { spellRows, slotTable, parseDice, cantripDiceMultiplier } from './spellcasting';
 import { attackModifiers, saveModifiers, d20Mode, conditionsOf, hasCondition } from './conditions';
@@ -55,7 +66,8 @@ export const AI_TUNING = {
   topSlotFactor: 1.6,  // the hero's highest slot level
   cheapFactor: 0.5,    // it pays to spend: 3+ enemies, a big enemy, the party in trouble
   minControlChance: 0.35,
-  maxRounds: 5
+  maxRounds: 5,
+  provokeShare: 0.5    // an opportunity attack costs half a round of that enemy's damage (battle map)
 };
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
@@ -118,9 +130,9 @@ function slotFor(hero, spell) {
  * Sneak Attack once, and the chance of a hit as the engine rolls it.
  * @returns {{ expected, onHit, pHit }}
  */
-function weaponDamage(hero, option, target) {
-  const ranged = option.weapon?.kind === 'ranged';
-  const mods = attackModifiers(hero, target, { ranged, targetUid: target.uid });
+function weaponDamage(hero, option, target, position = null) {
+  const ranged = position ? position.ranged : option.weapon?.kind === 'ranged';
+  const mods = attackModifiers(hero, target, { ranged, targetUid: target.uid, adjacent: position ? position.adjacent : null, position });
   if (mods.blocked) return null;
   const p = hitChance(option.attackBonus - mods.penalty, target.ac, d20Mode(mods));
   const pCrit = mods.autoCrit ? p : withMode(0.05, d20Mode(mods));
@@ -139,14 +151,14 @@ function weaponDamage(hero, option, target) {
 }
 
 /** Expected damage of a damaging spell against a target, or null if it can't be cast on it. */
-function spellDamage(hero, spell, target, slot) {
+function spellDamage(hero, spell, target, slot, position = null) {
   const effects = spellConditions(spell.id);
   if (effects?.types && !effects.types.includes(target.type)) return null;
   const multiplier = spell.level === 0 ? cantripDiceMultiplier(hero) : 1;
   const dmg = diceAverage(spell.damage, multiplier, slot.upcast);
   if (spell.kind === 'auto') return { expected: dmg.total, onHit: dmg.total, pHit: 1 };
   if (spell.kind === 'attack') {
-    const mods = attackModifiers(hero, target, { ranged: !TOUCH_SPELLS.includes(spell.id), targetUid: target.uid });
+    const mods = attackModifiers(hero, target, { ranged: !TOUCH_SPELLS.includes(spell.id), targetUid: target.uid, adjacent: position ? position.adjacent : null, position });
     if (mods.blocked) return null;
     const p = hitChance(spell.attackBonus - mods.penalty, target.ac, d20Mode(mods));
     const pCrit = mods.autoCrit ? p : withMode(0.05, d20Mode(mods));
@@ -235,7 +247,7 @@ function slotCost(hero, slot, target, state) {
  * @returns {{ action, kind: 'weapon'|'cantrip'|'spell'|'control', slot, target, expected, onHit, pHit, share?, chance? }[]}
  *   share: expected share of the enemy's HP taken (damage options)
  */
-function offensiveOptions(encounter, hero, state, { useSlots = true, targets = state.enemies } = {}) {
+function offensiveOptions(encounter, hero, state, { useSlots = true, targets = state.enemies, ignoreMap = false } = {}) {
   const rows = castableRows(hero).filter(s => OFFENSIVE.includes(s.kind));
   const weapons = attackOptions(hero);
   const conc = workingConcentration(encounter, hero, state.party);
@@ -243,21 +255,47 @@ function offensiveOptions(encounter, hero, state, { useSlots = true, targets = s
     .filter(spell => !(spell.level > 0 && !useSlots && !spell.freeAvailable) && !(spell.concentration && conc))
     .map(spell => ({ spell, slot: slotFor(hero, spell) }))
     .filter(x => x.slot);
+  const where = ignoreMap ? null : placesFor(encounter, hero, state);
   const list = [];
   targets.forEach(target => {
     const hp = Math.max(1, target.hp);
     const share = dmg => Math.min(1, dmg.expected * Math.min(1, hp / Math.max(1, dmg.onHit)) / hp);
+    // The best square to strike from (with a battle map), the damage from there and what moving there costs
+    const fromBest = (range, damageAt) => {
+      if (!where || !range) {
+        const dmg = damageAt(null);
+        return dmg ? { dmg, moveTo: null, cost: 0 } : null;
+      }
+      let best = null;
+      const at = positionOf(encounter.map, target.uid);
+      const far = Math.max(range.reach || 0, range.long || 0);
+      where.places.forEach(place => {
+        if (distance(place.cell, at) > far) return;
+        const geo = attackGeometry(place.map, where.uid, target.uid, range, where.canAct);
+        if (!geo.ok) return;
+        const dmg = damageAt(geo);
+        if (!dmg) return;
+        const cost = place.provokes.reduce((s, u) => s + (where.threatOf(u) * AI_TUNING.provokeShare), 0);
+        const value = dmg.expected - cost - place.steps * 0.01;
+        if (!best || value > best.value) best = { dmg, moveTo: place.steps ? place.cell : null, cost, value };
+      });
+      return best;
+    };
     weapons.forEach(o => {
-      const dmg = weaponDamage(hero, o, target);
-      if (dmg) list.push({ action: { type: 'attack', optionId: o.id, targetUid: target.uid }, kind: 'weapon', target, share: share(dmg), ...dmg });
+      const best = fromBest(optionRange(o), geo => weaponDamage(hero, o, target, geo));
+      if (best) list.push({ action: { type: 'attack', optionId: o.id, targetUid: target.uid, ...(best.moveTo ? { moveTo: best.moveTo } : {}) }, kind: 'weapon', target, share: share(best.dmg), moveCost: best.cost, ...best.dmg });
     });
     spells.forEach(({ spell, slot }) => {
-      const action = { type: 'spell', spellId: spell.id, targetUid: target.uid };
       if (spell.damage) {
-        const dmg = spellDamage(hero, spell, target, slot);
-        if (dmg) list.push({ action, kind: spell.level === 0 ? 'cantrip' : 'spell', slot, spell, target, share: share(dmg), ...dmg });
+        const range = spell.kind === 'attack' ? (TOUCH_SPELLS.includes(spell.id) ? { reach: 1, normal: 0, long: 0 } : { reach: 0, normal: 99, long: 99 }) : null;
+        const best = fromBest(range, geo => spellDamage(hero, spell, target, slot, geo));
+        if (best) {
+          const action = { type: 'spell', spellId: spell.id, targetUid: target.uid, ...(best.moveTo ? { moveTo: best.moveTo } : {}) };
+          list.push({ action, kind: spell.level === 0 ? 'cantrip' : 'spell', slot, spell, target, share: share(best.dmg), moveCost: best.cost, ...best.dmg });
+        }
         return;
       }
+      const action = { type: 'spell', spellId: spell.id, targetUid: target.uid };
       const control = spellControl(hero, spell, target);
       if (control && control.chance >= AI_TUNING.minControlChance) list.push({ action, kind: 'control', slot, spell, target, expected: 0, onHit: 0, pHit: control.chance, ...control });
     });
@@ -272,7 +310,46 @@ function scoreOf(option, state, rounds) {
     const turns = option.specs.reduce((best, spec) => Math.max(best, controlTurns(spec, option.pSave, rounds)), 0);
     return option.chance * turns * threat;
   }
-  return option.share * (threat * rounds + 1);
+  return option.share * (threat * rounds + 1) - (option.moveCost || 0);
+}
+
+/**
+ * Where the hero could stand to act this turn on a battle map: where they are and
+ * every square their movement reaches, each with the map as if they stood there
+ * and the enemies whose opportunity attacks it would provoke. null without a map.
+ */
+function placesFor(encounter, hero, state) {
+  if (!encounter?.map || encounter.actionUsed) return null;
+  const uid = heroUid(hero);
+  const here = positionOf(encounter.map, uid);
+  if (!here) return null;
+  const choices = mapChoices(encounter, state.party, { reach: false });
+  const cells = choices && currentHeroUid(encounter) === uid ? choices.cells : [];
+  const places = [{ cell: here, steps: 0, provokes: [], map: encounter.map },
+    ...cells.map(c => ({ cell: { x: c.x, y: c.y }, steps: c.steps, provokes: c.provokes, map: moveToken(encounter.map, uid, c) }))];
+  const threatOf = u => state.threat.get(u) || 0;
+  return { uid, places, canAct: canActIn(encounter, state.party), threatOf };
+}
+
+/**
+ * With a battle map and nothing in reach: walk (or run) towards the nearest enemy.
+ * @returns the action, or null when it can't get any closer
+ */
+function approachMove(encounter, hero, state) {
+  const uid = heroUid(hero);
+  const map = encounter.map;
+  const choices = mapChoices(encounter, state.party, { reach: false });
+  if (!map || !choices) return null;
+  const spots = state.enemies.map(e => positionOf(map, e.uid)).filter(Boolean);
+  if (!spots.length) return null;
+  const field = distanceField(map, c => spots.some(s => distance(c, s) <= 1));
+  const far = c => field.at(c);
+  const now = far(positionOf(map, uid));
+  const best = [...choices.cells].sort((a, b) => far(a) - far(b) || a.provokes.length - b.provokes.length || a.steps - b.steps)[0];
+  if (best && far(best) < now) return { type: 'move', to: { x: best.x, y: best.y }, ai: 'approach' };
+  // Out of movement and still far: run (Dash) and walk again
+  if (!encounter.actionUsed && now > 0 && !choices.left && heroSpeedSquares(hero) > 0) return { type: 'dash', ai: 'approach' };
+  return null;
 }
 
 const free = o => o.kind === 'weapon' || o.kind === 'cantrip' || (o.slot && o.slot.free && !o.slot.freeCast);
@@ -343,12 +420,17 @@ export function autoAction(encounter, hero, { healBelow = 0.35, allies = [], use
   // The opening strike: an offensive move against a surprised enemy if there is one
   if (openingPending(encounter)) {
     const surprised = state.enemies.filter(e => e.surprised);
-    const best = bestOffense(encounter, hero, state, { useSlots, targets: surprised.length ? surprised : state.enemies });
+    // (the opening strike is played where it was narrated: the engine puts the attacker next to the target)
+    const best = bestOffense(encounter, hero, state, { useSlots, targets: surprised.length ? surprised : state.enemies, ignoreMap: true });
     return best && best.kind !== 'control' ? tag(best.action, 'damage') : { type: 'endTurn' };
   }
   const potion = (hero.inventory || []).filter(i => healingDice(i)).sort((a, b) => diceAverage(healingDice(a)).total - diceAverage(healingDice(b)).total)[0];
   const fallen = party.filter(a => heroUid(a) !== heroUid(hero) && a.hp <= 0).sort((a, b) => b.maxHp - a.maxHp)[0];
-  if (!encounter.bonusUsed && potion && fallen) return tag({ type: 'potion', itemId: potion.id, targetUid: heroUid(fallen) }, 'revive');
+  if (!encounter.bonusUsed && potion && fallen) {
+    // On a battle map the potion is given from the next square
+    const reach = potionReach(encounter, hero, fallen, party);
+    if (reach) return tag({ type: 'potion', itemId: potion.id, targetUid: heroUid(fallen), ...(reach.moveTo ? { moveTo: reach.moveTo } : {}) }, 'revive');
+  }
   if (!encounter.bonusUsed && potion && hero.hp < hero.maxHp * healBelow) return { type: 'potion', itemId: potion.id };
   if (encounter.actionUsed || !state.enemies.length) return { type: 'endTurn' };
   if (escapableCondition(hero) && conditionsOf(hero).some(c => c.id === 'apresado')) return { type: 'escape' };
@@ -362,6 +444,17 @@ export function autoAction(encounter, hero, { healBelow = 0.35, allies = [], use
     const finishing = offense && state.enemies.length === 1 && offense.onHit >= offense.target.hp && offense.pHit >= 0.6;
     if (hurt && !finishing) return tag({ type: 'spell', spellId: heal.id, targetUid: heroUid(hurt) }, 'heal');
   }
-  if (!offense) return { type: 'dodge' };
+  if (!offense) return approachMove(encounter, hero, state) || { type: 'dodge' };
   return tag(offense.action, offense.kind === 'control' ? 'control' : 'damage');
+}
+
+/** Whether the hero can hand a potion to `ally` this turn: { moveTo } (null: already there), or null. */
+function potionReach(encounter, hero, ally, party) {
+  const map = encounter.map;
+  if (!map) return { moveTo: null };
+  const at = positionOf(map, heroUid(ally));
+  if (distance(positionOf(map, heroUid(hero)), at) <= 1) return { moveTo: null };
+  const cells = (mapChoices(encounter, party, { reach: false })?.cells || []).filter(c => distance(c, at) <= 1)
+    .sort((a, b) => a.provokes.length - b.provokes.length || a.steps - b.steps);
+  return cells[0] ? { moveTo: { x: cells[0].x, y: cells[0].y } } : null;
 }

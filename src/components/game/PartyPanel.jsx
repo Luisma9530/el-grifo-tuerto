@@ -13,6 +13,7 @@ import { normalizeEquipment, HANDS, isWorn } from '../../utils/equipment';
 import { formatCoins, healingDice, inventoryWeight, formatKg } from '../../utils/items';
 
 import { xpProgress, canLevelUp, canAdvance } from '../../utils/leveling';
+import { outOfCombatBlock } from '../../utils/combatLock';
 
 const HELD_LABELS = { main: 'En la mano principal', off: 'En la mano secundaria', both: 'En las dos manos' };
 
@@ -129,8 +130,11 @@ export default function PartyPanel({
   onUseItem,
   busy = false,
   inCombat = false,
+  fight = null,
   atTavern = false
 }) {
+  // A fight open (going on, or finished and still on screen): no rests, drinks, potions or gear changes from here
+  const lockOf = kind => outOfCombatBlock(fight || (inCombat ? { status: 'active' } : null), kind);
   const progress = xpProgress(character);
   const levelUpReady = canLevelUp(character);
   const [activeTab, setActiveTab] = useState('sheet'); // 'sheet' | 'spells' | 'inventory' | 'rest'
@@ -454,7 +458,7 @@ export default function PartyPanel({
         {/* SPELLS TAB */}
         {activeTab === 'spells' && hasMagic && (
           <Suspense fallback={null}>
-            <SpellsTab character={character} onCastSpell={onCastSpell} onRest={onRest} busy={busy} partyNames={party.map(m => m.name)} restCost={longRestCost} partySize={party.length} />
+            <SpellsTab character={character} onCastSpell={onCastSpell} onRest={onRest} busy={busy} partyNames={party.map(m => m.name)} restCost={longRestCost} partySize={party.length} restLocked={lockOf('rest')} castLocked={lockOf('spell')} />
           </Suspense>
         )}
 
@@ -465,7 +469,7 @@ export default function PartyPanel({
               <EquipmentPanel
                 character={character}
                 onChange={onUpdateCharacter}
-                locked={inCombat ? 'En combate, cambia de arma desde la vista de combate: gasta tu acción.' : null}
+                locked={lockOf('equip')}
               />
             </Suspense>
 
@@ -513,8 +517,8 @@ export default function PartyPanel({
                 {item.type === 'consumable' && (
                   <button
                     onClick={() => handleUseItem(item)}
-                    disabled={busy || inCombat}
-                    title={inCombat ? 'En combate, bebe las pociones desde la vista de combate (pestaña «Otras»): es una acción adicional' : healingDice(item) ? `Recupera ${healingDice(item)} PG` : 'Usar'}
+                    disabled={busy || Boolean(lockOf('item'))}
+                    title={lockOf('item') || (healingDice(item) ? `Recupera ${healingDice(item)} PG` : 'Usar')}
                     className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-stone-950 text-xs font-bold shrink-0 transition-colors shadow-sm"
                   >
                     {healingDice(item) ? 'Beber' : 'Usar'}
@@ -528,7 +532,7 @@ export default function PartyPanel({
         {/* REST TAB: rests, and the menu of Duncan when the party is at the tavern */}
         {activeTab === 'rest' && (
           <div className="space-y-2.5">
-            <RestButtons character={character} onRest={onRest} busy={busy} cost={longRestCost} partySize={party.length} />
+            <RestButtons character={character} onRest={onRest} busy={busy} cost={longRestCost} partySize={party.length} locked={lockOf('rest')} />
 
             {!atTavern ? (
               <p className="text-[11px] text-stone-500 italic">La carta de Maese Duncan solo se sirve en la taberna.</p>
@@ -556,7 +560,8 @@ export default function PartyPanel({
 
                 <button
                   onClick={() => onOrderDrink(drink)}
-                  disabled={character.gold < drink.cost}
+                  disabled={character.gold < drink.cost || Boolean(lockOf('drink'))}
+                  title={lockOf('drink') || undefined}
                   className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-stone-950 text-xs font-bold shrink-0 transition-all font-mono"
                 >
                   {drink.cost} po

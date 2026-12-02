@@ -24,6 +24,8 @@ import { animateRoll, is3DDiceEnabled } from '../dice3d/controller';
 import {
   createEncounter, runEnemyTurns, playerAction, describeEncounterResult, injuriesIn, currentHeroUid, addOpening, openingPending, describeSurprise
 } from '../utils/encounter';
+import { terrainFor } from '../utils/battlemap';
+import { outOfCombatBlock } from '../utils/combatLock';
 import { normalizeEquipment, limbFact } from '../utils/equipment';
 import {
   checkModifiers, describeConditionChange, conditionFact, isIncapacitated, activeIds, conditionName, describeConditionsForPrompt
@@ -413,6 +415,11 @@ export default function TavernApp({
     // Each lane narrates one action at a time; other groups' lanes go on in parallel
     const lane = laneOf(actorId);
     if (!actionText || laneFlag(lane, 'generating')) return;
+    // While a fight is open (also a finished one still on screen) the story waits; only its outcome is narrated
+    if (!combatResult) {
+      const lock = outOfCombatBlock(encounterOf(lane), 'text');
+      if (lock) { sayTo(actorId)(lock); return; }
+    }
     // Only the members of the actor's scene take part (all of them when the party is together)
     const partyFull = partyRef.current;
     const partyNow = scopeParty(partyFull, actorId);
@@ -778,7 +785,8 @@ export default function TavernApp({
 
   // The player dismisses a member (outside combat). They take their own equipment.
   const handleDismissMember = id => {
-    if (encounter) return;
+    const lock = outOfCombatBlock(encounterOf(laneOf(id)), 'party');
+    if (lock) { sayTo(id)(lock); return; }
     const res = removeMember(partyRef.current, id);
     if (!res.ok) {
       pushSystemMessage(`🚪 ${res.error}`);
@@ -790,7 +798,8 @@ export default function TavernApp({
   };
 
   const handleTransferItem = (fromId, toId, itemId) => {
-    if (encounter) return 'En mitad de un combate no hay tiempo para repartir el equipo.';
+    const lock = outOfCombatBlock(encounterOf(laneOf(fromId)), 'transfer');
+    if (lock) return lock;
     // Only between members who are in the same place
     if (sceneIdOf(partyRef.current, fromId) !== sceneIdOf(partyRef.current, toId)) return 'Está lejos: solo puedes pasar objetos a quien está contigo.';
     const res = transferItem(sceneParty(fromId), fromId, toId, itemId);
@@ -854,7 +863,11 @@ export default function TavernApp({
     // How the fight starts (the whole party), kept so it can be fought again in the simulator
     const snapshot = makeSnapshot({ party: heroes, groups, world, place: currentNode(world)?.name || '', byDuncan, surprise: surprise?.side || null });
     // `returnTo`: who was acting before the fight (the acting member follows the turns meanwhile)
-    let next = { ...createEncounter(groups, heroes, combatDie, { surprise }), byDuncan, narrated: 0, snapshotId: snapshot.id, returnTo: who0 };
+    // The battle map: obstacles of the place (its name, description, settlement) or of the creatures' habitat
+    const node = currentNode(world);
+    const terrain = terrainFor({ place: node?.name, desc: node?.desc, settlement: node?.settlement, tags: groups.flatMap(g => g.monster?.tags || []) });
+    const battlefield = { terrain, seed: Math.floor(Math.random() * 4294967296) };
+    let next = { ...createEncounter(groups, heroes, combatDie, { surprise, battlefield }), byDuncan, narrated: 0, snapshotId: snapshot.id, returnTo: who0 };
     // The attack the player wrote is played before the initiative (asked in the combat view when unclear)
     const attacker = start?.heroAttacks ? heroes.find(h => h.id === actorId) : null;
     const opening = attacker ? detectOpeningStrike(actionText, attacker, next.enemies, { targetId: start.targetId }) : null;
@@ -1070,14 +1083,20 @@ export default function TavernApp({
       setCharacter: update => updateMemberState(actorId, update),
       pushSystemMessage: sayTo(actorId),
       animateRoll: diceFor(lane),
-      busy: () => laneFlag(lane, 'generating') || laneFlag(lane, 'rolling') || Boolean(encounterOf(lane))
+      busy: () => laneFlag(lane, 'generating') || laneFlag(lane, 'rolling') || Boolean(encounterOf(lane)),
+      // An out-of-combat action while a fight is open: says why and returns true
+      locked: kind => {
+        const lock = outOfCombatBlock(encounterOf(lane), kind);
+        if (lock) sayTo(actorId)(lock);
+        return Boolean(lock);
+      }
     };
   };
 
   // Weapon attack resolved by the game: Duncan only narrates the result
   const handleAttack = async ({ optionId, target = '', targetAC, raging = false }, actorId = character.id) => {
-    const { lane, character, pushSystemMessage, animateRoll, busy } = actorTools(actorId);
-    if (!character || busy()) return;
+    const { lane, character, pushSystemMessage, animateRoll, busy, locked } = actorTools(actorId);
+    if (!character || locked('attack') || busy()) return;
     if (blockedByConditions(character, pushSystemMessage)) return;
     const result = resolveAttack(character, optionId, sides => rollDie(sides, { silent: true }), { targetAC, raging });
     if (!result.ok) {
@@ -1128,8 +1147,8 @@ export default function TavernApp({
   // game rolls it with this sheet before the narration (see checks.js)
   // `ability` / `skillId`: the armor may give Disadvantage (no training, or Stealth in heavy armor)
   const handleRollCheck = async ({ label, ability = null, skillId = null }, actorId = character.id) => {
-    const { character, busy } = actorTools(actorId);
-    if (!character || busy()) return;
+    const { character, busy, locked } = actorTools(actorId);
+    if (!character || locked('check') || busy()) return;
     // Armor without training, poisoned, frightened, exhausted... (applied when it is rolled)
     const mods = checkModifiers(character, { ability, skillId });
     const both = mods.advantage.length > 0 && mods.disadvantage.length > 0;
@@ -1143,8 +1162,8 @@ export default function TavernApp({
   // Casting a spell from the sheet: roll its dice, spend the slot and tell the Dungeon Master.
   // A healing spell whose target is a member of the party heals that member.
   const handleCastSpell = async (spellId, target = '', actorId = character.id) => {
-    const { lane, character, setCharacter, pushSystemMessage, animateRoll, busy } = actorTools(actorId);
-    if (!character || busy()) return;
+    const { lane, character, setCharacter, pushSystemMessage, animateRoll, busy, locked } = actorTools(actorId);
+    if (!character || locked('spell') || busy()) return;
     if (blockedByConditions(character, pushSystemMessage)) return;
 
     const result = castSpell(character, spellId, sides => rollDie(sides, { silent: true }));
@@ -1233,6 +1252,9 @@ export default function TavernApp({
 
   // Short rest (an hour by the fire) or long rest (a night, a room each): the whole party rests
   const handleRest = (kind) => {
+    // Never while a fight is open: not even a lost one still on screen (its rescue comes when it is closed)
+    const lock = outOfCombatBlock(encounterOf(laneOf()), 'rest');
+    if (lock) { pushSystemMessage(lock); return; }
     if (isGenerating || laneFlag(viewLane, 'rolling')) return;
     // Only those who are here rest (their scene's purse pays the rooms)
     const result = restParty(sceneParty(), kind, sides => rollDie(sides, { silent: true }));
@@ -1281,6 +1303,8 @@ export default function TavernApp({
 
   // When ordering a drink from Duncan's tavern menu (the acting member drinks, the purse pays)
   const handleOrderDrink = (drink) => {
+    const lock = outOfCombatBlock(encounterOf(laneOf()), 'drink');
+    if (lock) { pushSystemMessage(lock); return; }
     if (character.gold < drink.cost) return;
     const updated = {
       ...character,
@@ -1295,7 +1319,8 @@ export default function TavernApp({
   // Open a shop of the current location (from the map, or because Duncan took the party there).
   // The stock is generated the first time and kept in the campaign.
   const handleOpenShop = (type, { byDuncan = false } = {}) => {
-    if (encounter && encounter.status === 'active') return;
+    const lock = outOfCombatBlock(encounterOf(laneOf()), 'shop');
+    if (lock) { pushSystemMessage(lock); return; }
     const node = currentNode(world);
     setShops(prev => openShop(prev, { node, world, type }).shops);
     setActiveShopKey(shopKey(node?.id, type));
@@ -1320,8 +1345,8 @@ export default function TavernApp({
   // Using a consumable from the sheet (outside combat): potions roll their healing,
   // anything else is told to Duncan
   const handleUseItem = async (item, actorId = character.id) => {
-    const { lane, character, setCharacter, pushSystemMessage, animateRoll, busy } = actorTools(actorId);
-    if (!character || busy()) return;
+    const { lane, character, setCharacter, pushSystemMessage, animateRoll, busy, locked } = actorTools(actorId);
+    if (!character || locked('item') || busy()) return;
     if (healingDice(item)) {
       const result = drinkPotion(character, item.id, sides => rollDie(sides, { silent: true }));
       if (!result.ok) { pushSystemMessage(`🧪 ${result.error}`); return; }
@@ -1364,6 +1389,8 @@ export default function TavernApp({
   const handleTravelToNode = (node, actorId = partyRef.current.activeId) => {
     // Apart: only this scene's group travels; arriving where another group is, they meet
     const p = partyRef.current;
+    const lock = outOfCombatBlock(encounterOf(laneOf(actorId)), 'travel');
+    if (lock) { sayTo(actorId)(lock); return; }
     // Fog of war (see mapFog.js): known places, or an unknown one next to a known place along the road
     const view = sceneView(worldState, p, actorId);
     if (!canTravelTo(view, view.mapNodes?.find(n => n.id === node.id))) return;
@@ -1896,7 +1923,7 @@ export default function TavernApp({
             onDismissMember={handleDismissMember}
             onTransferItem={handleTransferItem}
             longRestCost={longRestCost(scene)}
-            onUpdateCharacter={next => (notMine() ? null : setCharacter(normalizeEquipment(next)))}
+            onUpdateCharacter={next => (notMine() || encounter ? null : setCharacter(normalizeEquipment(next)))}
             onOrderDrink={handleOrderDrink}
             onRollCheck={act.check}
             onCastSpell={act.spell}
@@ -1905,6 +1932,7 @@ export default function TavernApp({
             onUseItem={act.item}
             busy={isGenerating}
             inCombat={inCombat}
+            fight={encounter}
             atTavern={isAtTavern(world)}
           />
         </div>

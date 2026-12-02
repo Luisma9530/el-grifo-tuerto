@@ -123,9 +123,12 @@ function rollDice(notation, rollDie, multiplier = 1) {
 /**
  * Resolve an Attack action with one of the hero's attack options.
  * @param {(sides: number) => number} rollDie
- * @param {{ targetAC?: number, raging?: boolean, target?: object, targetUid?: string }} [options]
+ * @param {{ targetAC?: number, raging?: boolean, target?: object, targetUid?: string, position?: object, single?: boolean }} [options]
  *   target: the creature attacked, with its `conditions` (in a fight); without it only the
  *   hero's own conditions count (see attackModifiers in conditions.js)
+ *   position: on a battle map (see attackGeometry in battlemap.js): { ranged, adjacent,
+ *     advantage, disadvantage } — a thrown weapon at range is a ranged attack
+ *   single: one attack only, whatever Extra Attack says (an opportunity attack)
  * @returns {{ ok: false, error: string } | { ok: true, attack: object }}
  *   attack: { option, targetAC, rolls: [{ raw, dice, total, hit, crit, fumble, damage: { dice, sides, bonus, total } | null }],
  *             sneak: { dice, sides, total } | null, rage: number, totalDamage, hits,
@@ -134,20 +137,20 @@ function rollDice(notation, rollDie, multiplier = 1) {
  *   paralyzed or unconscious target is a critical too. Sneak Attack is added once,
  *   to the first hit with a finesse or ranged weapon.
  */
-export function resolveAttack(character, optionId, rollDie, { targetAC = DEFAULT_TARGET_AC, raging = false, target = null, targetUid = null } = {}) {
+export function resolveAttack(character, optionId, rollDie, { targetAC = DEFAULT_TARGET_AC, raging = false, target = null, targetUid = null, position = null, single = false } = {}) {
   const option = attackOptions(character).find(o => o.id === optionId);
   if (!option) return { ok: false, error: 'No llevas esa arma en la mano.' };
 
   const ac = Number(targetAC) > 0 ? Math.round(Number(targetAC)) : DEFAULT_TARGET_AC;
-  const rage = raging && option.ability === 'fue' && option.weapon?.kind !== 'ranged' ? rageBonus(character) : 0;
-  const count = attacksPerAction(character);
+  const rage = raging && option.ability === 'fue' && option.weapon?.kind !== 'ranged' && !position?.ranged ? rageBonus(character) : 0;
+  const count = single ? 1 : attacksPerAction(character);
   const sneakDice = sneakAttackDice(character);
   const sneakEligible = sneakDice > 0 && option.weapon
     && (option.weapon.properties.includes('finesse') || option.weapon.kind === 'ranged');
 
   // Conditions of both sides, and armor without training (Disadvantage on Strength and Dexterity attacks)
-  const ranged = option.weapon?.kind === 'ranged';
-  const mods = attackModifiers(character, target, { ranged, targetUid });
+  const ranged = position ? Boolean(position.ranged) : option.weapon?.kind === 'ranged';
+  const mods = attackModifiers(character, target, { ranged, targetUid, adjacent: position ? Boolean(position.adjacent) : null, position });
   const armor = armorDisadvantage(character, { ability: option.ability });
   if (armor) mods.disadvantage.unshift(armor);
   let sneak = null;

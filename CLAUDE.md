@@ -45,7 +45,7 @@ Los componentes React solo llaman a esas funciones. `src/data` son tablas del SR
 | Duncan: llamada y turno | `utils/gameEngine.js` (`generateDMResponse`: decide IA o motor local, tiradas, emboscadas, tiendas) |
 | Cliente Gemini y fallback | `utils/geminiClient.js` (`GEMINI_MODELS = flash-latest → flash-lite-latest`; si un modelo da 503/cuota pasa al otro y recuerda el preferido un rato), `utils/geminiKeys.js` (claves en `localStorage` `tavern_gemini_keys`, rotación), `utils/sceneKeys.js` (qué claves usa cada escena online) |
 | Motor local sin IA | `gameEngine.js` + `combatNarration.js`, `spellNarration.js`, `checkNarration.js`, `localQuests.js`, `localRecruit.js` |
-| Combate | `utils/encounter.js` (motor completo), `utils/enemyTactics.js` (IA local de los enemigos: objetivo, retirada, conjuros, moral), `data/monsterSpells.js` (conjuros de monstruos), `utils/combat.js` (ataques con arma), `utils/surprise.js` (sorpresa y emboscadas), `utils/loot.js`, `utils/combatSnapshots.js`, UI `components/game/CombatView.jsx`, `EncounterBuilder.jsx` |
+| Combate | `utils/encounter.js` (motor completo), `utils/battlemap.js` (tablero 12×12: obstáculos según el lugar, movimiento, alcance, oportunidad, flanqueo; `encounter.map`), UI `components/game/BattleMap.jsx`, `utils/enemyTactics.js` (IA local de los enemigos: objetivo, retirada, conjuros, moral), `data/monsterSpells.js` (conjuros de monstruos), `utils/combat.js` (ataques con arma), `utils/surprise.js` (sorpresa y emboscadas), `utils/loot.js`, `utils/combatSnapshots.js`, UI `components/game/CombatView.jsx`, `EncounterBuilder.jsx` |
 | Simulador de combate | `utils/simulator.js`, `utils/simulatorAI.js` (costes en `AI_TUNING`), `components/simulator/` |
 | Tiradas y CD | `utils/checks.js` (`DC_SCALE`, `clampDC`, `resolveCheck`, `LOCAL_DC_TABLE`, `CONTEXT_MODIFIERS`, `NPC_PROFILES`), `utils/dice.js`, dados 3D en `src/dice3d/` (three + cannon-es, carga perezosa) |
 | Condiciones y heridas | `utils/conditions.js` (condiciones 2024, ventaja/desventaja, agotamiento), `data/monsterConditions.js`, `data/spellConditions.js`; miembros (brazos/piernas) en `utils/equipment.js` (`LIMB_IDS`, `setLimbStatus`) y heridas graves en `encounter.js` (`graveWound`) |
@@ -103,9 +103,11 @@ Los números de línea son orientativos: confírmalos con grep.
   usa `LOCAL_DC_TABLE` + `CONTEXT_MODIFIERS`. Las pruebas enfrentadas usan la ficha del
   bestiario o un `NPC_PROFILES`.
 - **Turno 2024:** acción + acción adicional; beber o dar una poción es acción adicional.
+- **Tablero de combate:** casillas de 1,5 m, cada criatura ocupa una; moverse es gratis (velocidad/1,5 casillas), Correr y Retirada son acciones; ataque de oportunidad al salir del alcance, flanqueo con ventaja, desventaja a distancia con un enemigo al lado o a largo alcance. Dar una poción exige estar al lado. Los conjuros de área aún no se marcan en el tablero. Un combate guardado sin tablero recibe uno al cargar.
 - **Sorpresa:** los sorprendidos tiran iniciativa con desventaja; el golpe inicial del jugador
   se juega antes de la iniciativa y cuenta como su turno de la ronda 1. Emboscada del motor
   local al explorar: 8 % (`AMBUSH_CHANCE`), nunca dos seguidas.
+- **Combate abierto = nada de fuera de combate:** desde que empieza hasta que se cierra («Volver a la crónica», también si ya se perdió) no se descansa, ni se pide a Duncan, ni se usan objetos o conjuros desde la ficha, ni se compra, viaja o cambia equipo fuera de la vista de combate (`utils/combatLock.js`).
 - **Tiendas:** precios del SRD, se vende a la mitad; la IA solo abre la tienda.
 - **Misiones:** recompensas fijadas al abrirlas con topes por nivel (`quests.js`); fallidas o
   abandonadas no pagan; el jugador solo puede abandonarlas.

@@ -83,3 +83,32 @@ describe('aggressive words start a fight', () => {
     ['clavo un cartel en la puerta', 'le tiro una moneda al mendigo', 'pido una cerveza'].forEach(t => expect(isAggressive(t)).toBe(false));
   });
 });
+
+describe('CombatView: the battle map', () => {
+  const hero = { ...quickHero({ classId: 'fighter', level: 2, rng: seeded(5) }), id: 'brena' };
+  const onMap = () => {
+    // The hero wins the initiative (20) on a board
+    const enc = createEncounter([{ monster: getMonster('ogre') }], [hero], dice(1, 20), { battlefield: { terrain: 'forest', seed: 3 } });
+    return { ...enc, turnStarted: null };
+  };
+
+  it('shows the board and moves the token with a tap on a green square', () => {
+    const onAction = vi.fn();
+    const enc = onMap();
+    // The movement of the turn starts with the hero's first action: start it with an empty move
+    enc.move = { uid: 'brena', key: `${enc.round}:${enc.turn}`, left: 6, speed: 6, dashed: false, disengaged: false };
+    render(<CombatView encounter={enc} heroes={[hero]} onAction={onAction} busy={false} />);
+    const grid = container.querySelector('[role="grid"]');
+    expect(grid).toBeTruthy();
+    expect(grid.querySelectorAll('[role="gridcell"]').length).toBe(144);
+    const green = [...grid.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || '').startsWith('Moverte aquí'));
+    expect(green).toBeTruthy();
+    act(() => green.click());
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ type: 'move', to: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }) }));
+    // Out of reach: the attack is marked and disabled
+    expect(container.textContent).toContain('fuera de alcance');
+    act(() => button('Otras').click());
+    expect(button('Correr')).toBeTruthy();
+    expect(button('Retirada')).toBeTruthy();
+  });
+});
