@@ -1,21 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Drama, Send, NotebookPen, Lock } from 'lucide-react';
+import { X, Drama, Send, NotebookPen, Lock, Dices, SlidersHorizontal, ScrollText } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { playerList } from '../../online/room';
 import { MAX_WHISPER, MAX_DM_NOTES } from '../../utils/dmTable';
 import DmRequests from './DmRequests';
+import DmRollsPanel from './DmRollsPanel';
+import DmAdjustPanel from './DmAdjustPanel';
 
 const NOTES_SAVE_MS = 800;
 
 /**
- * The human DM's table (see utils/dmTable.js): the players' requests, whispers to
- * one player and the DM's private notes (saved with the campaign, never shared).
+ * The human DM's table (see utils/dmTable.js): the players' requests, the rolls the
+ * DM asks for (and secret ones), changes by hand to the party, whispers to one
+ * player, the DM's private log and notes (saved with the campaign, never shared).
  *
- * room: the online room (null while it is closed: notes still work)
- * table: { notes, whispers }
+ * room: the online room (null while it is closed: notes, rolls and changes still work)
+ * table: { notes, whispers, asks, log }; heroes: the party's sheets (with the purse in `gold`)
  * onWhisper(playerId, text) → { ok, error? }; onNotes(text); onAnswer(requestId, accepted)
+ * dmTools: { askRolls, rollAsk, forceAsk, dropAsk, rollSecret, adjust } (see TavernApp)
  */
-export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper, onNotes, onAnswer }) {
+export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper, onNotes, onAnswer, heroes = [], dmTools }) {
   useEscapeKey(isOpen, onClose);
   const players = room ? playerList(room).filter(p => !p.isHost) : [];
   const [to, setTo] = useState('');
@@ -76,6 +80,18 @@ export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper,
             </section>
           )}
 
+          {/* Rolls the DM asks for, or rolls in secret (see utils/dmRolls.js) */}
+          <section>
+            <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><Dices className="w-3.5 h-3.5" /> Tiradas</h4>
+            <DmRollsPanel heroes={heroes} asks={table.asks || []} tools={dmTools} />
+          </section>
+
+          {/* Changes by hand: gold, items, XP, HP, conditions (see utils/dmAdjust.js) */}
+          <section>
+            <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><SlidersHorizontal className="w-3.5 h-3.5" /> Retoques</h4>
+            <DmAdjustPanel heroes={heroes} gold={heroes[0]?.gold || 0} onAdjust={dmTools.adjust} />
+          </section>
+
           {/* Whispers: only that player reads them (encrypted for them) */}
           <section>
             <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><Lock className="w-3.5 h-3.5" /> Susurros</h4>
@@ -108,6 +124,18 @@ export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper,
               </ul>
             )}
           </section>
+
+          {/* The DM's private log: secret rolls and changes by hand */}
+          {table.log?.length > 0 && (
+            <section>
+              <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><ScrollText className="w-3.5 h-3.5" /> Tu registro</h4>
+              <ul className="space-y-1 max-h-48 overflow-y-auto" aria-label="Registro privado del DM">
+                {table.log.slice(-30).reverse().map(e => (
+                  <li key={e.id} className="px-2 py-1 rounded bg-black/30 border border-stone-800 text-stone-300">{e.text}</li>
+                ))}
+              </ul>
+            </section>
+          )}
 
           {/* Private notes, saved with the campaign */}
           <section>

@@ -14,7 +14,7 @@ const dice = (...values) => {
 
 describe('a human DM\'s table', () => {
   it('older campaigns have none; odd data is cleaned', () => {
-    expect(normalizeDmTable(undefined)).toEqual({ enabled: false, notes: '', whispers: [] });
+    expect(normalizeDmTable(undefined)).toEqual({ enabled: false, notes: '', whispers: [], asks: [], log: [] });
     const table = normalizeDmTable({ enabled: true, notes: 'x'.repeat(MAX_DM_NOTES + 5), whispers: [null, { to: 'ana', text: '  hola ' , at: 5 }, { to: '', text: 'x' }, { to: 'bea', text: '' }] });
     expect(table.enabled).toBe(true);
     expect(table.notes).toHaveLength(MAX_DM_NOTES);

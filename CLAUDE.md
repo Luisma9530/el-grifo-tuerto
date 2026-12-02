@@ -61,6 +61,7 @@ Los componentes React solo llaman a esas funciones. `src/data` son tablas del SR
 | Bestiario | `data/monsters.js`, `utils/bestiary.js` |
 | Online (salas) | `src/online/`: `transport.js` (Supabase o local, `onlineConfig`), `session.js` (anfitrión e invitado sin React), `useOnlineRoom.js` (hooks), `room.js` (sala, asientos, votos, cola, chat), `protocol.js` (`sanitizeIntent`, `applyIntent`), `snapshot.js` (qué se comparte), `security.js` (firmas ECDSA, `assertNoSecrets`), `actions.js`, `newHero.js`, `ownChanges.js` |
 | DM humano (fase 1: la mesa) | `utils/dmTable.js` (`campaign.dmTable`: notas, susurros, narración, tiradas sin CD), `online/dmRoom.js` (`room.mode = 'dm'`, peticiones al DM con enfriamiento `REQUEST_COOLDOWN_MS`), `online/whispers.js` (susurros cifrados al jugador y firmados por el anfitrión), UI `components/online/DmTableDrawer.jsx`, `DmRequests.jsx`; en `TavernApp` `humanDm` apaga a Duncan (`handleSendAction`) |
+| DM humano (fase 2: tiradas y retoques) | `utils/dmRolls.js` (`dmTable.asks`: tiradas pedidas con CD, ventaja y resultado decidido `forced` que nunca sale del DM, `publicAsks`; tiradas secretas al registro privado `dmTable.log`), `utils/dmAdjust.js` (`applyDmAdjustment`: oro, PX, PG, estados, objetos; nunca estadísticas base), intención `rollAnswer` en `protocol.js`, sección `dmAsks` en `snapshot.js`, UI `components/online/DmRollsPanel.jsx`, `DmAdjustPanel.jsx` (dentro de `DmTableDrawer`) y `DmAsksBanner.jsx` (invitado) |
 | Préstamo de claves Gemini | `online/keyLending.js` (ECDH + AES-GCM cifrado al anfitrión, solo en memoria), `utils/sceneKeys.js`, UI `components/online/KeyLendingPanel.jsx` |
 | Chat | Chat de jugadores en `online/room.js` + `components/online/RoomPanel.jsx` / `GuestTable.jsx`; narración en `components/game/StoryStream.jsx` |
 | UI online | `components/online/` (`GuestTable.jsx` = pantalla del invitado, `HostRoomDrawer.jsx`, `JoinRoomModal.jsx`) |
@@ -121,6 +122,18 @@ Los números de línea son orientativos: confírmalos con grep.
   viajar (`travelRequest`) y el DM acepta o rechaza. El personaje de un jugador desconectado espera,
   salvo que el DM lo lleve («Llevarlo yo», `room.dmHeld`; vuelve solo a su jugador). El mapa del DM no
   tiene niebla pero marca lo que los jugadores no han descubierto. Si el DM se desconecta, pausa.
+- **DM humano, tiradas y retoques:** el DM pide tiradas (habilidad, característica o salvación) con CD y
+  ventaja/desventaja; el jugador pulsa «Tirar» y el juego tira con su ficha. Si el DM decide el resultado,
+  el juego elige al azar un valor del d20 que lo da con los modificadores (y el otro dado coherente con
+  ventaja o desventaja; si ninguno sirve, 20/1 natural): el jugador ve una tirada normal y el campo
+  `forced` nunca se comparte. Las tiradas secretas y los retoques van al registro privado del DM; los
+  retoques se cuentan en la crónica salvo que el DM los haga en silencio. A 0 PG por un retoque, inconsciente
+  hasta que lo curen. Con un combate abierto, tiradas y retoques esperan.
+- **DM humano, acciones de los jugadores:** como el DM no tiene personaje, cada jugador compra y vende
+  (`trade`, `tradeAt` de `shops.js`; las tiendas del lugar van en la sección `shops` del snapshot), pide en
+  la taberna (`drink`) y pasa objetos de su personaje a un compañero (`transfer`); el anfitrión lo comprueba
+  y lo aplica. Los descansos los pide un jugador y el DM acepta o rechaza (`restRequest`, petición `rest`).
+  Quién deja el grupo y abandonar misiones siguen siendo cosa del DM.
 - **Cuenta opcional:** sin iniciar sesión todo funciona igual (navegador + JSON). Con sesión,
   el jugador sube a la nube las partidas que quiera; las ya subidas se actualizan solas
   (`autoSync.js`) solo si la copia de la nube sigue siendo la última que sincronizó ese

@@ -6,9 +6,10 @@ import WorldMapPanel from '../game/WorldMapPanel';
 import { memberMarkers, visibleMarkers, memberView, isKnown } from '../../utils/mapFog';
 import { MobileTabBar, SideColumn } from '../game/GameLayout';
 import RoomPanel from './RoomPanel';
-import { CombatView, LevelUpModal, preloadGameParts } from '../game/lazyParts';
+import { CombatView, LevelUpModal, ShopModal, preloadGameParts } from '../game/lazyParts';
 import { whenIdle } from '../../utils/lazyWithPreload';
 import OnlineToast from './OnlineToast';
+import DmAsksBanner from './DmAsksBanner';
 import { useGuestRoom } from '../../online/useOnlineRoom';
 import { roomLink } from '../../online/transport';
 import { controllerOf, canControl, playerName, claimOf, unreadChatCount, lastChatAt, normalizeCode, isDmRoom } from '../../online/room';
@@ -33,7 +34,7 @@ const CharacterWizard = lazy(() => import('../wizard/CharacterWizard'));
 const NOBODY = { id: '', name: 'Nadie aún', avatar: '🎭', hp: 0, maxHp: 0, ac: 0, level: 1, inventory: [], stats: {}, conditions: [] };
 
 const HOST_ONLY = 'Esto lo decide el anfitrión (descansos, tiendas, viajes, compañeros y repartir objetos se hacen en su pantalla). Si el grupo está separado, cada uno viaja con el suyo desde el mapa.';
-const DM_ONLY = 'Esto lo decide el DM (descansos, tiendas, compañeros y repartir objetos). Para viajar, pulsa un lugar del mapa y el DM decidirá.';
+const DM_ONLY = 'Esto lo decide el DM (quién deja el grupo y las misiones). Para viajar, pulsa un lugar del mapa; para descansar, pídelo desde la ficha: el DM decidirá.';
 
 /**
  * A player's table in someone else's room: the game as the host shares it, and
@@ -70,6 +71,8 @@ export default function GuestTable({ code, name, kind, onLeave }) {
   const [creating, setCreating] = useState(false);
   // A campaign that started apart: the new character's choices wait for where they start
   const [pendingDraft, setPendingDraft] = useState(null); // { character, draft, zoneId }
+  // With a human DM: the shop this player has open (its type; the stock comes from the host)
+  const [shopType, setShopType] = useState(null);
 
   const shared = view.room || null;
   const heroes = useMemo(() => (view.party ? memberSheets(view.party) : []), [view.party]);
@@ -182,6 +185,28 @@ export default function GuestTable({ code, name, kind, onLeave }) {
   const hostOnly = () => setLocalNotice(dm ? DM_ONLY : HOST_ONLY);
   // With a human DM a player asks to travel; the DM accepts or not (one request at a time, with a cooldown)
   const myRequest = dm ? pendingRequest(shared, playerId, 'travel') : null;
+  // The rolls the DM asked this player's characters for (see utils/dmRolls.js)
+  const myAsks = dm ? (view.dmAsks || []).filter(a => canControl(shared, playerId, a.characterId)) : [];
+  const rollAsk = ask => send({ type: 'rollAnswer', askId: ask.id, characterId: ask.characterId });
+  // With a human DM (no character of their own) each player shops, orders at the tavern,
+  // shares items and asks for rests with their own character; the host checks and applies it
+  const openShop = type => {
+    if (!mine.length) return setLocalNotice('Primero elige o crea tu personaje.');
+    if (!mayAct) return actFor(() => null)();
+    setShopType(type);
+  };
+  const shop = dm && shopType ? (view.shops || []).find(s => s.type === shopType) || null : null;
+  const orderDrink = actFor(drink => ({ type: 'drink', characterId: character.id, drinkId: drink.id }));
+  const giveItem = (fromId, toId, itemId) => {
+    if (!canControl(shared, playerId, fromId)) return 'Solo puedes pasar objetos de tu personaje.';
+    send({ type: 'transfer', characterId: fromId, toId, itemId });
+    return null;
+  };
+  const askRest = kind => {
+    if (!mine.length) return setLocalNotice('Primero elige o crea tu personaje.');
+    send({ type: 'restRequest', kind });
+    setLocalNotice(`Has pedido al DM un descanso ${kind === 'long' ? 'largo' : 'corto'} para el grupo: decidirá en un momento.`);
+  };
   const askTravel = node => {
     if (!mine.length) return setLocalNotice('Primero elige o crea tu personaje.');
     send({ type: 'travelRequest', nodeId: node.id });
@@ -246,13 +271,13 @@ export default function GuestTable({ code, name, kind, onLeave }) {
             purse={scope.gold}
             onSelectMember={setSelectedId}
             onDismissMember={hostOnly}
-            onTransferItem={() => HOST_ONLY}
+            onTransferItem={dm ? giveItem : () => HOST_ONLY}
             longRestCost={longRestCost(scope)}
             onUpdateCharacter={changeEquipment}
-            onOrderDrink={hostOnly}
+            onOrderDrink={dm ? orderDrink : hostOnly}
             onRollCheck={actFor(acts.check)}
             onCastSpell={actFor(acts.spell)}
-            onRest={hostOnly}
+            onRest={dm ? askRest : hostOnly}
             onLevelUp={openLevelUp}
             onUseItem={actFor(acts.item)}
             busy={false}
@@ -273,6 +298,10 @@ export default function GuestTable({ code, name, kind, onLeave }) {
                 Crear mi personaje
               </button>
             </div>
+          )}
+          {!encounter && (
+            <DmAsksBanner asks={myAsks} nameOf={id => heroes.find(h => h.id === id)?.name || 'tu personaje'} onRoll={rollAsk}
+              className="px-3 py-2 bg-[#110e17] border-b border-violet-950/60" />
           )}
           {encounter ? (
             <Suspense fallback={null}>
@@ -359,8 +388,8 @@ export default function GuestTable({ code, name, kind, onLeave }) {
                 quests={view.journal?.quests || []}
                 onAbandonQuest={hostOnly}
                 onQuestSeen={() => {}}
-                onOpenShop={hostOnly}
-                shopsLocked="Las compras las hace el anfitrión en esta fase."
+                onOpenShop={dm ? openShop : hostOnly}
+                shopsLocked={dm ? (inCombat ? 'Las tiendas no abren en mitad de un combate.' : null) : 'Las compras las hace el anfitrión en esta fase.'}
               />
             )}
           </div>
@@ -442,6 +471,17 @@ export default function GuestTable({ code, name, kind, onLeave }) {
         </div>
       )}
 
+      {shop && !inCombat && (
+        <Suspense fallback={null}>
+          <ShopModal
+            shop={shop}
+            character={character}
+            onBuy={key => { send({ type: 'trade', characterId: character.id, shopType: shop.type, op: 'buy', key }); return null; }}
+            onSell={itemId => { send({ type: 'trade', characterId: character.id, shopType: shop.type, op: 'sell', itemId }); return null; }}
+            onClose={() => setShopType(null)}
+          />
+        </Suspense>
+      )}
       {levelingHero && (
         <Suspense fallback={null}>
           <LevelUpModal

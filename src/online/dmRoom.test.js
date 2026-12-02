@@ -5,7 +5,9 @@ import {
 } from './room';
 import { addRequest, takeRequest, cooldownLeft, pendingRequest, describeRequest, REQUEST_COOLDOWN_MS, holdCharacter, releaseHeld, dmHolds } from './dmRoom';
 import { sanitizeIntent, applyIntent } from './protocol';
-import { publicRoom } from './snapshot';
+import { publicRoom, buildSections } from './snapshot';
+import { createAsks, publicAsks } from '../utils/dmRolls';
+import { normalizeDmTable } from '../utils/dmTable';
 
 const CHARS = ['brena', 'tobias'];
 const join = (room, id, name) => joinPlayer(room, { id, name }).room;
@@ -171,5 +173,85 @@ describe('the DM plays the character of an absent player', () => {
     expect(setPresence(held, ['ana', 'bea'], CHARS).dmHeld).toEqual([]);
     expect(removePlayer(held, 'ana').dmHeld).toEqual([]);
     expect(restoreRoom(roomToSave(held), {}).dmHeld).toEqual([]);
+  });
+});
+
+describe('the rolls a human DM asks for, online', () => {
+  const asked = () => createAsks(normalizeDmTable({ enabled: true }), { characterIds: ['brena'], kind: 'skill', key: 'perception', dc: 18, forced: 'success' }).table;
+
+  it('reach the players without the outcome the DM decided', () => {
+    const sections = buildSections({ dmAsks: publicAsks(asked()) });
+    expect(sections.dmAsks).toEqual([{ id: expect.any(String), characterId: 'brena', kind: 'skill', key: 'perception', dc: 18, mode: 'normal', label: 'Percepción' }]);
+    // (even if someone passed the DM's own list by mistake)
+    expect(JSON.stringify(buildSections({ dmAsks: asked().asks }))).not.toContain('success');
+    expect(buildSections({}).dmAsks).toEqual([]);
+  });
+
+  it('are rolled by the player of that character only', () => {
+    const table = asked();
+    const askId = table.asks[0].id;
+    expect(sanitizeIntent({ type: 'rollAnswer', askId, characterId: 'brena', forced: 'fail' })).toEqual({ ok: true, intent: { type: 'rollAnswer', askId, characterId: 'brena' } });
+    expect(sanitizeIntent({ type: 'rollAnswer', characterId: 'brena' }).ok).toBe(false);
+    const g = game({ askOf: id => table.asks.find(a => a.id === id) || null });
+    const room = claimCharacter(dmRoom(), 'ana', 'brena', CHARS).room;
+    const res = applyIntent(room, g, 'ana', { type: 'rollAnswer', askId, characterId: 'brena' });
+    expect(res.direct).toEqual({ kind: 'rollAnswer', askId, characterId: 'brena' });
+    // Not their character, not their roll, not pending, not the DM
+    expect(applyIntent(room, g, 'bea', { type: 'rollAnswer', askId, characterId: 'brena' }).ok).toBe(false);
+    expect(applyIntent(room, g, 'ana', { type: 'rollAnswer', askId: 'a_old', characterId: 'brena' }).error).toMatch(/pendiente/);
+    const tobias = claimCharacter(room, 'bea', 'tobias', CHARS).room;
+    expect(applyIntent(tobias, g, 'bea', { type: 'rollAnswer', askId, characterId: 'tobias' }).error).toMatch(/de Brena/);
+    expect(applyIntent(room, g, 'h', { type: 'rollAnswer', askId, characterId: 'brena' }).ok).toBe(false);
+  });
+});
+
+describe('with a human DM each player shops, orders, shares items and asks for rests', () => {
+  const room = () => claimCharacter(claimCharacter(dmRoom(), 'ana', 'brena', CHARS).room, 'bea', 'tobias', CHARS).room;
+  const g = (extra = {}) => game({ shopTypes: ['smith', 'general'], atTavern: true, sceneOf: () => ({ inCombat: false, finished: false }), ...extra });
+
+  it('cleans the new intents', () => {
+    expect(sanitizeIntent({ type: 'trade', characterId: 'brena', shopType: 'smith', op: 'buy', key: 'weapon:dagger', price: 0 }))
+      .toEqual({ ok: true, intent: { type: 'trade', characterId: 'brena', shopType: 'smith', op: 'buy', key: 'weapon:dagger' } });
+    expect(sanitizeIntent({ type: 'trade', characterId: 'brena', shopType: 'smith', op: 'sell', itemId: 'item_1' }).intent.itemId).toBe('item_1');
+    expect(sanitizeIntent({ type: 'trade', characterId: 'brena', shopType: 'smith', op: 'steal', key: 'x' }).ok).toBe(false);
+    expect(sanitizeIntent({ type: 'drink', characterId: 'brena', drinkId: 'ale' }).ok).toBe(true);
+    expect(sanitizeIntent({ type: 'transfer', characterId: 'brena', toId: 'tobias', itemId: 'item_1' }).ok).toBe(true);
+    expect(sanitizeIntent({ type: 'transfer', characterId: 'brena', itemId: 'item_1' }).ok).toBe(false);
+    expect(sanitizeIntent({ type: 'restRequest', kind: 'long' })).toEqual({ ok: true, intent: { type: 'restRequest', kind: 'long' } });
+    expect(sanitizeIntent({ type: 'restRequest', kind: 'nap' }).ok).toBe(false);
+  });
+
+  it('trade, drink and transfer reach the host for the player\'s own character only', () => {
+    const trade = { type: 'trade', characterId: 'brena', shopType: 'smith', op: 'buy', key: 'weapon:dagger' };
+    expect(applyIntent(room(), g(), 'ana', trade).direct).toEqual({ kind: 'trade', characterId: 'brena', shopType: 'smith', op: 'buy', key: 'weapon:dagger' });
+    expect(applyIntent(room(), g(), 'bea', trade).error).toMatch(/No controlas/);
+    expect(applyIntent(room(), g(), 'ana', { ...trade, shopType: 'alchemist' }).error).toMatch(/no hay esa tienda/);
+    expect(applyIntent(room(), g({ sceneOf: () => ({ inCombat: true }) }), 'ana', trade).error).toMatch(/combate/);
+    expect(applyIntent(room(), g(), 'ana', { type: 'drink', characterId: 'brena', drinkId: 'ale' }).direct.kind).toBe('drink');
+    expect(applyIntent(room(), g({ atTavern: false }), 'ana', { type: 'drink', characterId: 'brena', drinkId: 'ale' }).error).toMatch(/taberna/);
+    expect(applyIntent(room(), g(), 'ana', { type: 'transfer', characterId: 'brena', toId: 'tobias', itemId: 'i1' }).direct.kind).toBe('transfer');
+    expect(applyIntent(room(), g(), 'ana', { type: 'transfer', characterId: 'tobias', toId: 'brena', itemId: 'i1' }).ok).toBe(false);
+    expect(applyIntent(room(), g(), 'ana', { type: 'transfer', characterId: 'brena', toId: 'ghost', itemId: 'i1' }).ok).toBe(false);
+    // The DM has no character; with Duncan the host still does these on their own screen
+    expect(applyIntent(room(), g(), 'h', trade).ok).toBe(false);
+    const duncan = claimCharacter(setPresence(join(createRoom({ code: 'X', hostId: 'h', hostName: 'L' }), 'ana', 'Ana'), ['ana'], CHARS), 'ana', 'brena', CHARS).room;
+    expect(applyIntent(duncan, g(), 'ana', trade).error).toMatch(/anfitrión/);
+  });
+
+  it('a rest is asked of the DM, who accepts or not', () => {
+    const res = applyIntent(room(), g(), 'ana', { type: 'restRequest', kind: 'long' });
+    expect(res.request).toMatchObject({ kind: 'rest', playerId: 'ana', payload: { kind: 'long' } });
+    expect(describeRequest(res.room, res.request)).toMatch(/^Ana pide un descanso largo/);
+    expect(applyIntent(res.room, g(), 'ana', { type: 'restRequest', kind: 'short' }).error).toMatch(/Ya tienes una petición/);
+    // Travel and rest are separate requests
+    expect(applyIntent(res.room, g(), 'ana', { type: 'travelRequest', nodeId: 'port' }).ok).toBe(true);
+    expect(applyIntent(dmRoom(), g(), 'ana', { type: 'restRequest', kind: 'long' }).error).toMatch(/personaje/);
+    expect(applyIntent(room(), g({ inCombat: true }), 'ana', { type: 'restRequest', kind: 'long' }).ok).toBe(false);
+  });
+
+  it('the shops of the place reach the players', () => {
+    const shop = { key: 'tavern:smith', type: 'smith', nodeId: 'tavern', place: 'La taberna', size: 2, stock: [{ key: 'weapon:dagger', qty: 3 }], secret: 1 };
+    expect(buildSections({ shops: [shop] }).shops).toEqual([{ key: 'tavern:smith', type: 'smith', nodeId: 'tavern', place: 'La taberna', size: 2, stock: [{ key: 'weapon:dagger', qty: 3 }] }]);
+    expect(buildSections({}).shops).toEqual([]);
   });
 });

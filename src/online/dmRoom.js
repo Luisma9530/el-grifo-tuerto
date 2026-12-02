@@ -1,10 +1,11 @@
 // A room with a human DM (`room.mode === 'dm'`, see room.js): the host directs the
 // game instead of Duncan and has no character of their own.
 //
-// The players may ask the DM for things; the DM accepts or refuses each one. In
-// this phase the only request is to travel (`kind: 'travel'`, payload { nodeId }):
-// the DM decides when and where the party moves. Later phases add their own kinds
-// (rolls, for example) to the same list.
+// The players may ask the DM for things; the DM accepts or refuses each one:
+// to travel (`kind: 'travel'`, payload { nodeId }: the DM decides when and where the
+// party moves) and to rest (`kind: 'rest'`, payload { kind: 'short' | 'long' }: the
+// whole party rests and a long rest is paid from the common purse). Later phases add
+// their own kinds to the same list.
 //
 //   room.requests: [{ id, kind, playerId, payload, label, at }]   one pending per player and kind
 //   room.askedAt:  { ['kind:playerId']: time }                    the last request, for the cooldown
@@ -20,7 +21,7 @@ import { isDmRoom, isConnected, playerName, awayOwnerOf } from './room';
 
 /** How long a player waits between two requests of the same kind (ms). */
 export const REQUEST_COOLDOWN_MS = 30_000;
-export const REQUEST_KINDS = ['travel'];
+export const REQUEST_KINDS = ['travel', 'rest'];
 export const MAX_REQUESTS = 12;
 
 const askedKey = (kind, playerId) => `${kind}:${playerId}`;
@@ -70,6 +71,7 @@ export function takeRequest(room, requestId) {
 export function describeRequest(room, request) {
   const who = playerName(room, request.playerId);
   if (request.kind === 'travel') return `${who} quiere que el grupo viaje a ${request.label || 'otro lugar'}.`;
+  if (request.kind === 'rest') return `${who} pide un descanso ${request.payload?.kind === 'long' ? 'largo para el grupo (una noche; se paga una habitación por miembro)' : 'corto para el grupo (una hora)'}.`;
   return `${who}: ${request.label}`;
 }
 
