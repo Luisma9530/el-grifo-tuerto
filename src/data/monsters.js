@@ -11,6 +11,8 @@
 // the conditions they apply are in monsterConditions.js (merged when a fight starts).
 // Spells and other special abilities are narrated by the Dungeon Master from `traits`.
 // `extra`/`extraType`: a second damage of a different type dealt by the same hit.
+// `reach` on a melee action: its reach in squares of 1,5 m when it is longer than 1,5 m
+// (10 ft = 2, 15 ft = 3...), for the battle map.
 
 export const MONSTERS = [
   {
@@ -1151,7 +1153,7 @@ export const MONSTERS = [
     saves: { fue: 5, con: 4, car: 4 },
     actions: [
       { id: 'beard', name: 'Barba', kind: 'melee', bonus: 5, damage: '1d8+3', type: 'perforante' },
-      { id: 'infernalGlaive', name: 'Guja Infernal', kind: 'melee', bonus: 5, damage: '1d10+3', type: 'cortante' }
+      { id: 'infernalGlaive', name: 'Guja Infernal', kind: 'melee', reach: 2, bonus: 5, damage: '1d10+3', type: 'cortante' }
     ],
     multiattack: ['beard', 'infernalGlaive'],
     traits: [
@@ -1329,7 +1331,7 @@ export const MONSTERS = [
     stats: { fue: 18, des: 11, con: 16, int: 6, sab: 16, car: 9 },
     saves: {},
     actions: [
-      { id: 'abyssalGlaive', name: 'Guja Abisal', kind: 'melee', bonus: 6, damage: '1d12+4', type: 'cortante', extra: '3d6', extraType: 'necrótico' },
+      { id: 'abyssalGlaive', name: 'Guja Abisal', kind: 'melee', reach: 2, bonus: 6, damage: '1d12+4', type: 'cortante', extra: '3d6', extraType: 'necrótico' },
       { id: 'gore', name: 'Cornada', kind: 'melee', bonus: 6, damage: '4d6+4', type: 'perforante' }
     ],
     traits: [
@@ -1481,7 +1483,7 @@ export const MONSTERS = [
     stats: { fue: 16, des: 5, con: 16, int: 1, sab: 6, car: 1 },
     saves: {},
     actions: [
-      { id: 'dissolvingPseudopod', name: 'Seudópodo Disolvente', kind: 'melee', bonus: 5, damage: '4d6+3', type: 'ácido' }
+      { id: 'dissolvingPseudopod', name: 'Seudópodo Disolvente', kind: 'melee', reach: 2, bonus: 5, damage: '4d6+3', type: 'ácido' }
     ],
     traits: [
       { name: 'Forma Corrosiva', desc: 'Disuelve el metal y la madera que lo tocan.' },
@@ -1505,7 +1507,7 @@ export const MONSTERS = [
     stats: { fue: 19, des: 10, con: 16, int: 5, sab: 11, car: 5 },
     saves: {},
     actions: [
-      { id: 'pincer', name: 'Pinza', kind: 'melee', bonus: 6, damage: '1d10+4', type: 'contundente' }
+      { id: 'pincer', name: 'Pinza', kind: 'melee', reach: 2, bonus: 6, damage: '1d10+4', type: 'contundente' }
     ],
     multiattack: ['pincer', 'pincer'],
     traits: [
@@ -1658,7 +1660,7 @@ export const MONSTERS = [
     stats: { fue: 14, des: 20, con: 14, int: 6, sab: 10, car: 6 },
     saves: {},
     actions: [
-      { id: 'thunderousSlam', name: 'Golpe Atronador', kind: 'melee', bonus: 8, damage: '2d8+5', type: 'trueno' },
+      { id: 'thunderousSlam', name: 'Golpe Atronador', kind: 'melee', reach: 2, bonus: 8, damage: '2d8+5', type: 'trueno' },
       { id: 'whirlwind', name: 'Torbellino', kind: 'save', save: 'fue', dc: 13, damage: '4d10+2', type: 'trueno', half: true, recharge: [4, 5, 6] }
     ],
     multiattack: ['thunderousSlam', 'thunderousSlam'],
@@ -1684,7 +1686,7 @@ export const MONSTERS = [
     stats: { fue: 20, des: 8, con: 20, int: 5, sab: 10, car: 5 },
     saves: {},
     actions: [
-      { id: 'slam', name: 'Golpe', kind: 'melee', bonus: 8, damage: '2d8+5', type: 'contundente' },
+      { id: 'slam', name: 'Golpe', kind: 'melee', reach: 2, bonus: 8, damage: '2d8+5', type: 'contundente' },
       { id: 'rockLaunch', name: 'Lanzar Roca', kind: 'ranged', bonus: 8, damage: '1d6+5', type: 'contundente' }
     ],
     multiattack: ['slam', 'slam'],
@@ -1815,7 +1817,7 @@ export const MONSTERS = [
     stats: { fue: 21, des: 8, con: 19, int: 5, sab: 9, car: 6 },
     saves: {},
     actions: [
-      { id: 'treeClub', name: 'Garrote de Árbol', kind: 'melee', bonus: 8, damage: '3d8+5', type: 'contundente' },
+      { id: 'treeClub', name: 'Garrote de Árbol', kind: 'melee', reach: 2, bonus: 8, damage: '3d8+5', type: 'contundente' },
       { id: 'trashLob', name: 'Lanzar Basura', kind: 'ranged', bonus: 8, damage: '2d10+5', type: 'contundente' }
     ],
     multiattack: ['treeClub', 'treeClub'],
@@ -1865,7 +1867,7 @@ export const MONSTERS = [
     stats: { fue: 18, des: 13, con: 20, int: 7, sab: 9, car: 7 },
     saves: {},
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 7, damage: '2d6+4', type: 'cortante' }
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 7, damage: '2d6+4', type: 'cortante' }
     ],
     multiattack: ['rend', 'rend', 'rend'],
     traits: [
@@ -1997,7 +1999,7 @@ export const MONSTERS = [
     stats: { fue: 16, des: 19, con: 18, int: 13, sab: 16, car: 12 },
     saves: {},
     actions: [
-      { id: 'foreleg', name: 'Pata Delantera', kind: 'melee', bonus: 7, damage: '2d8+4', type: 'perforante' },
+      { id: 'foreleg', name: 'Pata Delantera', kind: 'melee', reach: 2, bonus: 7, damage: '2d8+4', type: 'perforante' },
       { id: 'poisonBurst', name: 'Estallido Venenoso', kind: 'ranged', bonus: 6, damage: '3d6+3', type: 'veneno' }
     ],
     multiattack: ['foreleg', 'foreleg', 'foreleg'],
@@ -2078,8 +2080,8 @@ export const MONSTERS = [
     stats: { fue: 19, des: 10, con: 16, int: 5, sab: 12, car: 6 },
     saves: {},
     actions: [
-      { id: 'bite', name: 'Mordisco', kind: 'melee', bonus: 7, damage: '2d8+4', type: 'perforante' },
-      { id: 'sting', name: 'Aguijón', kind: 'melee', bonus: 7, damage: '2d6+4', type: 'perforante', extra: '7d6', extraType: 'veneno' }
+      { id: 'bite', name: 'Mordisco', kind: 'melee', reach: 2, bonus: 7, damage: '2d8+4', type: 'perforante' },
+      { id: 'sting', name: 'Aguijón', kind: 'melee', reach: 2, bonus: 7, damage: '2d6+4', type: 'perforante', extra: '7d6', extraType: 'veneno' }
     ],
     multiattack: ['bite', 'sting'],
     traits: [
@@ -2103,7 +2105,7 @@ export const MONSTERS = [
     stats: { fue: 19, des: 11, con: 16, int: 14, sab: 12, car: 15 },
     saves: { des: 3, con: 6, sab: 4, car: 5 },
     actions: [
-      { id: 'claw', name: 'Garra', kind: 'melee', bonus: 7, damage: '1d12+4', type: 'cortante', extra: '2d8', extraType: 'necrótico' },
+      { id: 'claw', name: 'Garra', kind: 'melee', reach: 2, bonus: 7, damage: '1d12+4', type: 'cortante', extra: '2d8', extraType: 'necrótico' },
       { id: 'nightmareRay', name: 'Rayo de Pesadilla', kind: 'ranged', bonus: 5, damage: '2d6+2', type: 'psíquico' }
     ],
     multiattack: ['claw', 'claw'],
@@ -2131,7 +2133,7 @@ export const MONSTERS = [
     stats: { fue: 23, des: 15, con: 20, int: 10, sab: 12, car: 9 },
     saves: { des: 5, con: 8, sab: 4 },
     actions: [
-      { id: 'stoneClub', name: 'Garrote de Piedra', kind: 'melee', bonus: 9, damage: '3d10+6', type: 'contundente' },
+      { id: 'stoneClub', name: 'Garrote de Piedra', kind: 'melee', reach: 3, bonus: 9, damage: '3d10+6', type: 'contundente' },
       { id: 'boulder', name: 'Roca', kind: 'ranged', bonus: 9, damage: '2d8+6', type: 'contundente' }
     ],
     multiattack: ['stoneClub', 'stoneClub'],
@@ -2156,7 +2158,7 @@ export const MONSTERS = [
     stats: { fue: 19, des: 14, con: 17, int: 12, sab: 11, car: 15 },
     saves: { des: 5, sab: 3 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 7, damage: '2d4+4', type: 'cortante', extra: '1d6', extraType: 'ácido' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 7, damage: '2d4+4', type: 'cortante', extra: '1d6', extraType: 'ácido' },
       { id: 'acidBreath', name: 'Aliento de Ácido', kind: 'save', save: 'des', dc: 14, damage: '14d6', type: 'ácido', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -2209,7 +2211,7 @@ export const MONSTERS = [
     stats: { fue: 23, des: 9, con: 21, int: 9, sab: 10, car: 12 },
     saves: { con: 8, sab: 3, car: 4 },
     actions: [
-      { id: 'frostAxe', name: 'Hacha de Escarcha', kind: 'melee', bonus: 9, damage: '2d12+6', type: 'cortante', extra: '2d8', extraType: 'frío' },
+      { id: 'frostAxe', name: 'Hacha de Escarcha', kind: 'melee', reach: 2, bonus: 9, damage: '2d12+6', type: 'cortante', extra: '2d8', extraType: 'frío' },
       { id: 'greatBow', name: 'Gran Arco', kind: 'ranged', bonus: 9, damage: '2d10+6', type: 'perforante', extra: '2d6', extraType: 'frío' }
     ],
     multiattack: ['frostAxe', 'frostAxe'],
@@ -2234,7 +2236,7 @@ export const MONSTERS = [
     stats: { fue: 19, des: 12, con: 17, int: 16, sab: 13, car: 15 },
     saves: { des: 4, sab: 4 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 7, damage: '2d6+4', type: 'cortante', extra: '2d6', extraType: 'veneno' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 7, damage: '2d6+4', type: 'cortante', extra: '2d6', extraType: 'veneno' },
       { id: 'poisonBreath', name: 'Aliento Venenoso', kind: 'save', save: 'con', dc: 14, damage: '12d6', type: 'veneno', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -2260,7 +2262,7 @@ export const MONSTERS = [
     stats: { fue: 20, des: 12, con: 20, int: 2, sab: 10, car: 7 },
     saves: {},
     actions: [
-      { id: 'bite', name: 'Mordisco', kind: 'melee', bonus: 8, damage: '1d10+5', type: 'perforante' }
+      { id: 'bite', name: 'Mordisco', kind: 'melee', reach: 2, bonus: 8, damage: '1d10+5', type: 'perforante' }
     ],
     multiattack: ['bite', 'bite', 'bite', 'bite', 'bite'],
     traits: [
@@ -2285,8 +2287,8 @@ export const MONSTERS = [
     stats: { fue: 25, des: 10, con: 19, int: 2, sab: 12, car: 9 },
     saves: { fue: 10, sab: 4 },
     actions: [
-      { id: 'bite', name: 'Mordisco', kind: 'melee', bonus: 10, damage: '4d12+7', type: 'perforante' },
-      { id: 'tail', name: 'Cola', kind: 'melee', bonus: 10, damage: '4d8+7', type: 'contundente' }
+      { id: 'bite', name: 'Mordisco', kind: 'melee', reach: 2, bonus: 10, damage: '4d12+7', type: 'perforante' },
+      { id: 'tail', name: 'Cola', kind: 'melee', reach: 3, bonus: 10, damage: '4d8+7', type: 'contundente' }
     ],
     multiattack: ['bite', 'tail'],
     traits: [
@@ -2310,7 +2312,7 @@ export const MONSTERS = [
     stats: { fue: 27, des: 10, con: 22, int: 12, sab: 16, car: 16 },
     saves: { con: 10, sab: 7 },
     actions: [
-      { id: 'thunderousMace', name: 'Maza Atronadora', kind: 'melee', bonus: 12, damage: '3d8+8', type: 'contundente', extra: '2d6', extraType: 'trueno' },
+      { id: 'thunderousMace', name: 'Maza Atronadora', kind: 'melee', reach: 2, bonus: 12, damage: '3d8+8', type: 'contundente', extra: '2d6', extraType: 'trueno' },
       { id: 'thundercloud', name: 'Nube de Truenos', kind: 'ranged', bonus: 12, damage: '3d6+8', type: 'trueno' }
     ],
     multiattack: ['thunderousMace', 'thunderousMace'],
@@ -2336,7 +2338,7 @@ export const MONSTERS = [
     stats: { fue: 25, des: 9, con: 23, int: 10, sab: 14, car: 13 },
     saves: { des: 3, con: 10, car: 5 },
     actions: [
-      { id: 'flameSword', name: 'Espada Llameante', kind: 'melee', bonus: 11, damage: '4d6+7', type: 'cortante', extra: '3d6', extraType: 'fuego' },
+      { id: 'flameSword', name: 'Espada Llameante', kind: 'melee', reach: 2, bonus: 11, damage: '4d6+7', type: 'cortante', extra: '3d6', extraType: 'fuego' },
       { id: 'hammerThrow', name: 'Lanzamiento de Martillo', kind: 'ranged', bonus: 11, damage: '3d10+7', type: 'contundente', extra: '1d8', extraType: 'fuego' }
     ],
     multiattack: ['flameSword', 'flameSword'],
@@ -2361,8 +2363,8 @@ export const MONSTERS = [
     stats: { fue: 18, des: 16, con: 18, int: 13, sab: 14, car: 16 },
     saves: { fue: 8, int: 5, sab: 6, car: 7 },
     actions: [
-      { id: 'claw', name: 'Garra', kind: 'melee', bonus: 8, damage: '2d8+4', type: 'cortante' },
-      { id: 'infernalSting', name: 'Aguijón Infernal', kind: 'melee', bonus: 8, damage: '2d10+4', type: 'perforante', extra: '4d8', extraType: 'veneno' }
+      { id: 'claw', name: 'Garra', kind: 'melee', reach: 2, bonus: 8, damage: '2d8+4', type: 'cortante' },
+      { id: 'infernalSting', name: 'Aguijón Infernal', kind: 'melee', reach: 2, bonus: 8, damage: '2d10+4', type: 'perforante', extra: '4d8', extraType: 'veneno' }
     ],
     multiattack: ['claw', 'claw', 'infernalSting'],
     traits: [
@@ -2388,7 +2390,7 @@ export const MONSTERS = [
     stats: { fue: 23, des: 8, con: 21, int: 12, sab: 16, car: 12 },
     saves: {},
     actions: [
-      { id: 'slam', name: 'Golpe', kind: 'melee', bonus: 10, damage: '3d6+6', type: 'contundente' },
+      { id: 'slam', name: 'Golpe', kind: 'melee', reach: 2, bonus: 10, damage: '3d6+6', type: 'contundente' },
       { id: 'hailOfBark', name: 'Lluvia de Corteza', kind: 'ranged', bonus: 10, damage: '4d10+6', type: 'perforante' }
     ],
     multiattack: ['slam', 'slam'],
@@ -2414,7 +2416,7 @@ export const MONSTERS = [
     stats: { fue: 21, des: 10, con: 19, int: 14, sab: 13, car: 17 },
     saves: { des: 4, sab: 5 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 9, damage: '2d6+5', type: 'cortante', extra: '1d10', extraType: 'relámpago' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 9, damage: '2d6+5', type: 'cortante', extra: '1d10', extraType: 'relámpago' },
       { id: 'lightningBreath', name: 'Aliento de Relámpago', kind: 'save', save: 'des', dc: 16, damage: '10d10', type: 'relámpago', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -2439,7 +2441,7 @@ export const MONSTERS = [
     stats: { fue: 21, des: 9, con: 15, int: 18, sab: 15, car: 18 },
     saves: { des: 3, con: 6, int: 8, sab: 6 },
     actions: [
-      { id: 'tentacle', name: 'Tentáculo', kind: 'melee', bonus: 9, damage: '2d6+5', type: 'contundente' },
+      { id: 'tentacle', name: 'Tentáculo', kind: 'melee', reach: 3, bonus: 9, damage: '2d6+5', type: 'contundente' },
       { id: 'consumeMemories', name: 'Devorar Recuerdos', kind: 'save', save: 'int', dc: 16, damage: '3d6', type: 'psíquico' }
     ],
     multiattack: ['tentacle', 'tentacle', 'consumeMemories'],
@@ -2493,7 +2495,7 @@ export const MONSTERS = [
     stats: { fue: 23, des: 10, con: 21, int: 14, sab: 11, car: 19 },
     saves: { des: 4, sab: 4 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 10, damage: '2d6+6', type: 'cortante', extra: '1d6', extraType: 'fuego' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 10, damage: '2d6+6', type: 'cortante', extra: '1d6', extraType: 'fuego' },
       { id: 'fireBreath', name: 'Aliento de Fuego', kind: 'save', save: 'des', dc: 17, damage: '16d6', type: 'fuego', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -2545,7 +2547,7 @@ export const MONSTERS = [
     stats: { fue: 23, des: 16, con: 18, int: 7, sab: 14, car: 12 },
     saves: {},
     actions: [
-      { id: 'bite', name: 'Mordisco', kind: 'melee', bonus: 10, damage: '2d12+6', type: 'perforante', extra: '2d10', extraType: 'relámpago' },
+      { id: 'bite', name: 'Mordisco', kind: 'melee', reach: 2, bonus: 10, damage: '2d12+6', type: 'perforante', extra: '2d10', extraType: 'relámpago' },
       { id: 'constrict', name: 'Constreñir', kind: 'save', save: 'fue', dc: 18, damage: '5d8+6', type: 'contundente' },
       { id: 'lightningBreath', name: 'Aliento de Relámpago', kind: 'save', save: 'des', dc: 16, damage: '12d10', type: 'relámpago', half: true, recharge: [5, 6] }
     ],
@@ -2628,7 +2630,7 @@ export const MONSTERS = [
     stats: { fue: 22, des: 17, con: 21, int: 12, sab: 16, car: 18 },
     saves: { fue: 10, des: 7, sab: 7, car: 8 },
     actions: [
-      { id: 'searingFork', name: 'Horca Abrasadora', kind: 'melee', bonus: 10, damage: '2d8+6', type: 'perforante', extra: '2d8', extraType: 'fuego' },
+      { id: 'searingFork', name: 'Horca Abrasadora', kind: 'melee', reach: 2, bonus: 10, damage: '2d8+6', type: 'perforante', extra: '2d8', extraType: 'fuego' },
       { id: 'hurlFlame', name: 'Arrojar Llamas', kind: 'ranged', bonus: 8, damage: '5d8+4', type: 'fuego' },
       { id: 'infernalTail', name: 'Cola Infernal', kind: 'save', save: 'des', dc: 17, damage: '1d8+6', type: 'necrótico' }
     ],
@@ -2739,7 +2741,7 @@ export const MONSTERS = [
     stats: { fue: 29, des: 14, con: 20, int: 16, sab: 20, car: 18 },
     saves: { fue: 14, con: 10, sab: 10, car: 9 },
     actions: [
-      { id: 'stormSword', name: 'Espada de Tormenta', kind: 'melee', bonus: 14, damage: '4d6+9', type: 'cortante', extra: '3d8', extraType: 'relámpago' },
+      { id: 'stormSword', name: 'Espada de Tormenta', kind: 'melee', reach: 2, bonus: 14, damage: '4d6+9', type: 'cortante', extra: '3d8', extraType: 'relámpago' },
       { id: 'thunderbolt', name: 'Rayo', kind: 'ranged', bonus: 14, damage: '2d12+9', type: 'relámpago' },
       { id: 'lightningStorm', name: 'Tormenta de Relámpagos', kind: 'save', save: 'des', dc: 18, damage: '10d10', type: 'relámpago', half: true, recharge: [5, 6] }
     ],
@@ -2794,7 +2796,7 @@ export const MONSTERS = [
     stats: { fue: 22, des: 10, con: 22, int: 8, sab: 12, car: 12 },
     saves: { des: 5, sab: 6 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 11, damage: '2d6+6', type: 'cortante', extra: '1d8', extraType: 'frío' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 11, damage: '2d6+6', type: 'cortante', extra: '1d8', extraType: 'frío' },
       { id: 'coldBreath', name: 'Aliento de Frío', kind: 'save', save: 'con', dc: 19, damage: '12d8', type: 'frío', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -2822,7 +2824,7 @@ export const MONSTERS = [
     stats: { fue: 23, des: 14, con: 21, int: 14, sab: 13, car: 19 },
     saves: { des: 7, sab: 6 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 11, damage: '2d6+6', type: 'cortante', extra: '1d8', extraType: 'ácido' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 11, damage: '2d6+6', type: 'cortante', extra: '1d8', extraType: 'ácido' },
       { id: 'acidBreath', name: 'Aliento de Ácido', kind: 'save', save: 'des', dc: 18, damage: '12d8', type: 'ácido', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -2850,7 +2852,7 @@ export const MONSTERS = [
     stats: { fue: 23, des: 12, con: 21, int: 18, sab: 15, car: 18 },
     saves: { des: 6, sab: 7 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 11, damage: '2d8+6', type: 'cortante', extra: '2d6', extraType: 'veneno' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 11, damage: '2d8+6', type: 'cortante', extra: '2d6', extraType: 'veneno' },
       { id: 'poisonBreath', name: 'Aliento Venenoso', kind: 'save', save: 'con', dc: 18, damage: '16d6', type: 'veneno', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -2907,8 +2909,8 @@ export const MONSTERS = [
     stats: { fue: 28, des: 7, con: 22, int: 1, sab: 8, car: 4 },
     saves: { con: 11, sab: 4 },
     actions: [
-      { id: 'bite', name: 'Mordisco', kind: 'melee', bonus: 14, damage: '3d8+9', type: 'perforante' },
-      { id: 'tailStinger', name: 'Aguijón de la Cola', kind: 'melee', bonus: 14, damage: '2d6+9', type: 'perforante', extra: '10d6', extraType: 'veneno' }
+      { id: 'bite', name: 'Mordisco', kind: 'melee', reach: 2, bonus: 14, damage: '3d8+9', type: 'perforante' },
+      { id: 'tailStinger', name: 'Aguijón de la Cola', kind: 'melee', reach: 2, bonus: 14, damage: '2d6+9', type: 'perforante', extra: '10d6', extraType: 'veneno' }
     ],
     multiattack: ['bite', 'tailStinger'],
     traits: [
@@ -2933,7 +2935,7 @@ export const MONSTERS = [
     stats: { fue: 25, des: 10, con: 23, int: 16, sab: 15, car: 20 },
     saves: { des: 5, sab: 7 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 12, damage: '2d8+7', type: 'cortante', extra: '1d10', extraType: 'relámpago' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 12, damage: '2d8+7', type: 'cortante', extra: '1d10', extraType: 'relámpago' },
       { id: 'lightningBreath', name: 'Aliento de Relámpago', kind: 'save', save: 'des', dc: 19, damage: '11d10', type: 'relámpago', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -2960,7 +2962,7 @@ export const MONSTERS = [
     stats: { fue: 24, des: 9, con: 20, int: 3, sab: 11, car: 1 },
     saves: {},
     actions: [
-      { id: 'bladedArm', name: 'Brazo Afilado', kind: 'melee', bonus: 12, damage: '3d8+7', type: 'cortante', extra: '3d6', extraType: 'fuego' },
+      { id: 'bladedArm', name: 'Brazo Afilado', kind: 'melee', reach: 2, bonus: 12, damage: '3d8+7', type: 'cortante', extra: '3d6', extraType: 'fuego' },
       { id: 'fieryBolt', name: 'Proyectil Ígneo', kind: 'ranged', bonus: 10, damage: '8d8', type: 'fuego' },
       { id: 'poisonBreath', name: 'Aliento Venenoso', kind: 'save', save: 'con', dc: 18, damage: '10d10', type: 'veneno', half: true, recharge: [6] }
     ],
@@ -2989,7 +2991,7 @@ export const MONSTERS = [
     stats: { fue: 18, des: 20, con: 20, int: 18, sab: 16, car: 20 },
     saves: { fue: 9, con: 10, sab: 8, car: 10 },
     actions: [
-      { id: 'pactBlade', name: 'Hoja del Pacto', kind: 'melee', bonus: 10, damage: '1d10+5', type: 'cortante', extra: '2d6', extraType: 'necrótico' },
+      { id: 'pactBlade', name: 'Hoja del Pacto', kind: 'melee', reach: 2, bonus: 10, damage: '1d10+5', type: 'cortante', extra: '2d6', extraType: 'necrótico' },
       { id: 'constrict', name: 'Constreñir', kind: 'save', save: 'fue', dc: 17, damage: '2d10+4', type: 'contundente' }
     ],
     multiattack: ['pactBlade', 'pactBlade', 'pactBlade', 'pactBlade', 'pactBlade', 'pactBlade', 'constrict'],
@@ -3017,7 +3019,7 @@ export const MONSTERS = [
     stats: { fue: 27, des: 10, con: 25, int: 16, sab: 13, car: 23 },
     saves: { des: 6, sab: 7 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 14, damage: '1d10+8', type: 'cortante', extra: '2d4', extraType: 'fuego' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 14, damage: '1d10+8', type: 'cortante', extra: '2d4', extraType: 'fuego' },
       { id: 'fireBreath', name: 'Aliento de Fuego', kind: 'save', save: 'des', dc: 21, damage: '17d6', type: 'fuego', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -3044,7 +3046,7 @@ export const MONSTERS = [
     stats: { fue: 27, des: 14, con: 25, int: 16, sab: 15, car: 24 },
     saves: { des: 8, sab: 8 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 14, damage: '2d8+8', type: 'cortante', extra: '1d8', extraType: 'fuego' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 2, bonus: 14, damage: '2d8+8', type: 'cortante', extra: '1d8', extraType: 'fuego' },
       { id: 'fireBreath', name: 'Aliento de Fuego', kind: 'save', save: 'des', dc: 21, damage: '12d10', type: 'fuego', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -3072,8 +3074,8 @@ export const MONSTERS = [
     stats: { fue: 26, des: 15, con: 22, int: 20, sab: 16, car: 22 },
     saves: { con: 12, sab: 9 },
     actions: [
-      { id: 'flameWhip', name: 'Látigo de Llamas', kind: 'melee', bonus: 14, damage: '3d6+8', type: 'fuerza', extra: '5d6', extraType: 'fuego' },
-      { id: 'lightningBlade', name: 'Espada Relampagueante', kind: 'melee', bonus: 14, damage: '3d8+8', type: 'fuerza', extra: '4d10', extraType: 'relámpago' }
+      { id: 'flameWhip', name: 'Látigo de Llamas', kind: 'melee', reach: 6, bonus: 14, damage: '3d6+8', type: 'fuerza', extra: '5d6', extraType: 'fuego' },
+      { id: 'lightningBlade', name: 'Espada Relampagueante', kind: 'melee', reach: 2, bonus: 14, damage: '3d8+8', type: 'fuerza', extra: '4d10', extraType: 'relámpago' }
     ],
     multiattack: ['flameWhip', 'lightningBlade'],
     traits: [
@@ -3100,9 +3102,9 @@ export const MONSTERS = [
     stats: { fue: 26, des: 14, con: 24, int: 22, sab: 18, car: 24 },
     saves: { des: 8, sab: 10 },
     actions: [
-      { id: 'bite', name: 'Mordisco', kind: 'melee', bonus: 14, damage: '3d6+8', type: 'perforante' },
-      { id: 'devilishClaw', name: 'Garra Diabólica', kind: 'melee', bonus: 14, damage: '4d8+8', type: 'necrótico' },
-      { id: 'fieryMace', name: 'Maza Ígnea', kind: 'melee', bonus: 14, damage: '4d6+8', type: 'fuerza', extra: '6d6', extraType: 'fuego' }
+      { id: 'bite', name: 'Mordisco', kind: 'melee', reach: 2, bonus: 14, damage: '3d6+8', type: 'perforante' },
+      { id: 'devilishClaw', name: 'Garra Diabólica', kind: 'melee', reach: 2, bonus: 14, damage: '4d8+8', type: 'necrótico' },
+      { id: 'fieryMace', name: 'Maza Ígnea', kind: 'melee', reach: 2, bonus: 14, damage: '4d6+8', type: 'fuerza', extra: '6d6', extraType: 'fuego' }
     ],
     multiattack: ['bite', 'devilishClaw', 'devilishClaw', 'fieryMace'],
     traits: [
@@ -3157,7 +3159,7 @@ export const MONSTERS = [
     stats: { fue: 27, des: 14, con: 25, int: 16, sab: 15, car: 22 },
     saves: { des: 9, sab: 9 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 15, damage: '2d8+8', type: 'cortante', extra: '2d8', extraType: 'ácido' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 3, bonus: 15, damage: '2d8+8', type: 'cortante', extra: '2d8', extraType: 'ácido' },
       { id: 'acidBreath', name: 'Aliento de Ácido', kind: 'save', save: 'des', dc: 22, damage: '15d8', type: 'ácido', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -3185,7 +3187,7 @@ export const MONSTERS = [
     stats: { fue: 27, des: 12, con: 25, int: 20, sab: 17, car: 22 },
     saves: { des: 8, sab: 10 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 15, damage: '2d8+8', type: 'cortante', extra: '3d6', extraType: 'veneno' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 3, bonus: 15, damage: '2d8+8', type: 'cortante', extra: '3d6', extraType: 'veneno' },
       { id: 'poisonBreath', name: 'Aliento Venenoso', kind: 'save', save: 'con', dc: 22, damage: '22d6', type: 'veneno', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -3213,7 +3215,7 @@ export const MONSTERS = [
     stats: { fue: 30, des: 11, con: 26, int: 22, sab: 18, car: 20 },
     saves: { fue: 17, des: 7, con: 15, sab: 11 },
     actions: [
-      { id: 'tentacle', name: 'Tentáculo', kind: 'melee', bonus: 17, damage: '4d6+10', type: 'contundente' },
+      { id: 'tentacle', name: 'Tentáculo', kind: 'melee', reach: 6, bonus: 17, damage: '4d6+10', type: 'contundente' },
       { id: 'lightningStrike', name: 'Descarga de Relámpago', kind: 'save', save: 'des', dc: 23, damage: '6d10', type: 'relámpago', half: true },
       { id: 'swallow', name: 'Engullir', kind: 'save', save: 'des', dc: 25, damage: '3d8+10', type: 'perforante', extra: '7d6', extraType: 'ácido' }
     ],
@@ -3242,7 +3244,7 @@ export const MONSTERS = [
     stats: { fue: 29, des: 10, con: 27, int: 18, sab: 17, car: 25 },
     saves: { des: 7, sab: 10 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 16, damage: '2d8+9', type: 'cortante', extra: '2d10', extraType: 'relámpago' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 3, bonus: 16, damage: '2d8+9', type: 'cortante', extra: '2d10', extraType: 'relámpago' },
       { id: 'lightningBreath', name: 'Aliento de Relámpago', kind: 'save', save: 'des', dc: 23, damage: '16d10', type: 'relámpago', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],
@@ -3269,7 +3271,7 @@ export const MONSTERS = [
     stats: { fue: 30, des: 10, con: 29, int: 18, sab: 15, car: 27 },
     saves: { des: 7, sab: 9 },
     actions: [
-      { id: 'rend', name: 'Desgarrar', kind: 'melee', bonus: 17, damage: '2d8+10', type: 'cortante', extra: '3d6', extraType: 'fuego' },
+      { id: 'rend', name: 'Desgarrar', kind: 'melee', reach: 3, bonus: 17, damage: '2d8+10', type: 'cortante', extra: '3d6', extraType: 'fuego' },
       { id: 'fireBreath', name: 'Aliento de Fuego', kind: 'save', save: 'des', dc: 24, damage: '26d6', type: 'fuego', half: true, recharge: [5, 6] }
     ],
     multiattack: ['rend', 'rend', 'rend'],

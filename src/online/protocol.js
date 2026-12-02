@@ -31,7 +31,7 @@ const ACT_KINDS = ['text', 'check', 'attack', 'spell', 'item', 'travel'];
 const DM_NEVER = ['claim', 'vote', 'act', 'create', 'equip', 'levelUp', 'combat', 'rollAnswer', 'trade', 'drink', 'transfer', 'restRequest'];
 // ...but what they may do with the character of an absent player they took (equipment and level stay the player's)
 const DM_MAY_HOLD = ['act', 'combat'];
-const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn', 'move', 'dash', 'disengage'];
+const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn', 'move', 'dash', 'disengage', 'leave'];
 /** A square of the battle map (the engine checks it is on the board and reachable). */
 const square = c => (c && typeof c === 'object' && Number.isInteger(c.x) && Number.isInteger(c.y) && c.x >= 0 && c.y >= 0 && c.x < 32 && c.y < 32 ? { x: c.x, y: c.y } : null);
 
@@ -182,6 +182,12 @@ export function sanitizeIntent(raw) {
       if (a.spellId != null) { if (!id(a.spellId)) return bad; action.spellId = a.spellId; }
       if (a.itemId != null) { if (!id(a.itemId)) return bad; action.itemId = a.itemId; }
       if (a.raging === true) action.raging = true;
+      // Where an area spell is aimed on the battle map (the host checks range and sight)
+      if (a.type === 'spell' && a.area != null) {
+        const at = square(a.area);
+        if (!at) return bad;
+        action.area = at;
+      }
       if (a.type === 'move') {
         // Moving a token on the battle map: just the square
         const to = square(a.to);
