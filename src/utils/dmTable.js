@@ -10,11 +10,17 @@
 //   campaign.dmTable = {
 //     enabled: true,              // a campaign "with a human DM"
 //     notes: '',                  // the DM's private notes
-//     whispers: [{ id, to, toName, text, at }]   // private messages to one player (to: player id)
+//     whispers: [{ id, to, toName, text, at }],  // private messages to one player (to: player id)
+//     asks: [...],                // rolls the DM asked for, waiting for their players (see dmRolls.js)
+//     log: [...]                  // the DM's private log: secret rolls and hand-made changes (dmRolls.js, dmAdjust.js)
 //   }
 //
-// Later phases (rolls the DM asks for, prepared encounters...) keep their data
-// here too, each in its own field with its own normalizer.
+// The players get the pending asks without the outcome the DM may have decided
+// (publicAsks); the notes, the log and the whispers stay with the DM.
+// Later phases (prepared encounters...) keep their data here too, each in its own
+// field with its own normalizer.
+
+import { normalizeAsks, normalizeLog } from './dmRolls';
 
 export const MAX_DM_NOTES = 20000;
 export const MAX_NARRATION = 4000;
@@ -37,7 +43,9 @@ export function normalizeDmTable(raw) {
   return {
     enabled: table.enabled === true,
     notes: typeof table.notes === 'string' ? table.notes.slice(0, MAX_DM_NOTES) : '',
-    whispers: Array.isArray(table.whispers) ? table.whispers.map(normalizeWhisper).filter(Boolean).slice(-MAX_WHISPERS) : []
+    whispers: Array.isArray(table.whispers) ? table.whispers.map(normalizeWhisper).filter(Boolean).slice(-MAX_WHISPERS) : [],
+    asks: normalizeAsks(table.asks),
+    log: normalizeLog(table.log)
   };
 }
 

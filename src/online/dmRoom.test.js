@@ -5,7 +5,9 @@ import {
 } from './room';
 import { addRequest, takeRequest, cooldownLeft, pendingRequest, describeRequest, REQUEST_COOLDOWN_MS, holdCharacter, releaseHeld, dmHolds } from './dmRoom';
 import { sanitizeIntent, applyIntent } from './protocol';
-import { publicRoom } from './snapshot';
+import { publicRoom, buildSections } from './snapshot';
+import { createAsks, publicAsks } from '../utils/dmRolls';
+import { normalizeDmTable } from '../utils/dmTable';
 
 const CHARS = ['brena', 'tobias'];
 const join = (room, id, name) => joinPlayer(room, { id, name }).room;
@@ -171,5 +173,34 @@ describe('the DM plays the character of an absent player', () => {
     expect(setPresence(held, ['ana', 'bea'], CHARS).dmHeld).toEqual([]);
     expect(removePlayer(held, 'ana').dmHeld).toEqual([]);
     expect(restoreRoom(roomToSave(held), {}).dmHeld).toEqual([]);
+  });
+});
+
+describe('the rolls a human DM asks for, online', () => {
+  const asked = () => createAsks(normalizeDmTable({ enabled: true }), { characterIds: ['brena'], kind: 'skill', key: 'perception', dc: 18, forced: 'success' }).table;
+
+  it('reach the players without the outcome the DM decided', () => {
+    const sections = buildSections({ dmAsks: publicAsks(asked()) });
+    expect(sections.dmAsks).toEqual([{ id: expect.any(String), characterId: 'brena', kind: 'skill', key: 'perception', dc: 18, mode: 'normal', label: 'Percepción' }]);
+    // (even if someone passed the DM's own list by mistake)
+    expect(JSON.stringify(buildSections({ dmAsks: asked().asks }))).not.toContain('success');
+    expect(buildSections({}).dmAsks).toEqual([]);
+  });
+
+  it('are rolled by the player of that character only', () => {
+    const table = asked();
+    const askId = table.asks[0].id;
+    expect(sanitizeIntent({ type: 'rollAnswer', askId, characterId: 'brena', forced: 'fail' })).toEqual({ ok: true, intent: { type: 'rollAnswer', askId, characterId: 'brena' } });
+    expect(sanitizeIntent({ type: 'rollAnswer', characterId: 'brena' }).ok).toBe(false);
+    const g = game({ askOf: id => table.asks.find(a => a.id === id) || null });
+    const room = claimCharacter(dmRoom(), 'ana', 'brena', CHARS).room;
+    const res = applyIntent(room, g, 'ana', { type: 'rollAnswer', askId, characterId: 'brena' });
+    expect(res.direct).toEqual({ kind: 'rollAnswer', askId, characterId: 'brena' });
+    // Not their character, not their roll, not pending, not the DM
+    expect(applyIntent(room, g, 'bea', { type: 'rollAnswer', askId, characterId: 'brena' }).ok).toBe(false);
+    expect(applyIntent(room, g, 'ana', { type: 'rollAnswer', askId: 'a_old', characterId: 'brena' }).error).toMatch(/pendiente/);
+    const tobias = claimCharacter(room, 'bea', 'tobias', CHARS).room;
+    expect(applyIntent(tobias, g, 'bea', { type: 'rollAnswer', askId, characterId: 'tobias' }).error).toMatch(/de Brena/);
+    expect(applyIntent(room, g, 'h', { type: 'rollAnswer', askId, characterId: 'brena' }).ok).toBe(false);
   });
 });

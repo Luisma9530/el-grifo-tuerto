@@ -9,6 +9,7 @@ import RoomPanel from './RoomPanel';
 import { CombatView, LevelUpModal, preloadGameParts } from '../game/lazyParts';
 import { whenIdle } from '../../utils/lazyWithPreload';
 import OnlineToast from './OnlineToast';
+import DmAsksBanner from './DmAsksBanner';
 import { useGuestRoom } from '../../online/useOnlineRoom';
 import { roomLink } from '../../online/transport';
 import { controllerOf, canControl, playerName, claimOf, unreadChatCount, lastChatAt, normalizeCode, isDmRoom } from '../../online/room';
@@ -182,6 +183,9 @@ export default function GuestTable({ code, name, kind, onLeave }) {
   const hostOnly = () => setLocalNotice(dm ? DM_ONLY : HOST_ONLY);
   // With a human DM a player asks to travel; the DM accepts or not (one request at a time, with a cooldown)
   const myRequest = dm ? pendingRequest(shared, playerId, 'travel') : null;
+  // The rolls the DM asked this player's characters for (see utils/dmRolls.js)
+  const myAsks = dm ? (view.dmAsks || []).filter(a => canControl(shared, playerId, a.characterId)) : [];
+  const rollAsk = ask => send({ type: 'rollAnswer', askId: ask.id, characterId: ask.characterId });
   const askTravel = node => {
     if (!mine.length) return setLocalNotice('Primero elige o crea tu personaje.');
     send({ type: 'travelRequest', nodeId: node.id });
@@ -273,6 +277,10 @@ export default function GuestTable({ code, name, kind, onLeave }) {
                 Crear mi personaje
               </button>
             </div>
+          )}
+          {!encounter && (
+            <DmAsksBanner asks={myAsks} nameOf={id => heroes.find(h => h.id === id)?.name || 'tu personaje'} onRoll={rollAsk}
+              className="px-3 py-2 bg-[#110e17] border-b border-violet-950/60" />
           )}
           {encounter ? (
             <Suspense fallback={null}>

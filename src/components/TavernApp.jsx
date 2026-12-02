@@ -83,6 +83,8 @@ import DmRequests from './online/DmRequests';
 import {
   normalizeDmTable, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds
 } from '../utils/dmTable';
+import { createAsks, describeAsks, askLabel, askById, answerAsk, cancelAsk, setAskForced, secretRoll, publicAsks, addLogEntry } from '../utils/dmRolls';
+import { applyDmAdjustment } from '../utils/dmAdjust';
 import { takeRequest, dmHolds, holdCharacter, releaseHeld } from '../online/dmRoom';
 import OpenedOnce from './OpenedOnce';
 import { whenIdle } from '../utils/lazyWithPreload';
@@ -1566,6 +1568,8 @@ export default function TavernApp({
     // Apart, each player moves their own group on the map (together, the host decides the travels)
     apart: isSplit(party),
     nodeIds: (worldState.mapNodes || []).filter(n => n.status !== 'locked').map(n => n.id),
+    // A roll a human DM asked for, still pending (see dmRolls.js)
+    askOf: askId => (dmTableRef.current.enabled ? askById(dmTableRef.current, askId) : null),
     labelFor: (kind, payload, characterId) => (kind === 'travel'
       ? worldState.mapNodes?.find(n => n.id === payload.nodeId)?.name || ''
       : labelFor(kind, payload, heroes.find(h => h.id === characterId)))
@@ -1581,6 +1585,11 @@ export default function TavernApp({
   directIntentRef.current = (direct, playerId) => {
     if (direct.kind === 'create') {
       addPlayerHero(direct.draft, playerId, direct.zoneId);
+      return;
+    }
+    // A roll the human DM asked this character for: the game rolls it now
+    if (direct.kind === 'rollAnswer') {
+      rollDmAsk(direct.askId, playerId);
       return;
     }
     // A finished fight of their group, closed by one of its players
@@ -1708,11 +1717,13 @@ export default function TavernApp({
       title: campaignTitle, world: worldState, party, messages, suggestedActions, encounter: encounters[''] || null,
       encounters: Object.fromEntries(Object.entries(encounters).filter(([l]) => l)),
       lanes, isGenerating: Boolean(lanes['']?.generating), combatBusy: Boolean(lanes['']?.combat),
-      pendingRecruit, aiActive: !humanDm && (geminiKeys.length > 0 || online.lenders.length > 0)
+      pendingRecruit, aiActive: !humanDm && (geminiKeys.length > 0 || online.lenders.length > 0),
+      // The rolls a human DM asked for, without the outcome they may have decided (see dmRolls.js)
+      dmAsks: humanDm ? publicAsks(dmTable) : []
     }));
     // `online.publish` is stable; the room itself is added by the session
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomIsOpen, campaignTitle, worldState, party, messages, suggestedActions, encounters, quests, events, summary, lanes, pendingRecruit, geminiKeys.length, online.lenders.length, humanDm]);
+  }, [roomIsOpen, campaignTitle, worldState, party, messages, suggestedActions, encounters, quests, events, summary, lanes, pendingRecruit, geminiKeys.length, online.lenders.length, humanDm, dmTable.asks]);
 
   // Each member records who plays it (`controlledBy`): a player id, or the local one for the host
   const ownersKey = room ? heroIds.map(id => `${id}:${ownerOf(room, id)}`).join('|') : `off:${heroIds.join('|')}`;
@@ -1919,6 +1930,74 @@ export default function TavernApp({
     if (accepted && node) handleTravelToNode(node, undefined, { askedBy: playerName(room, taken.playerId) });
     else tell(taken.playerId, `✋ El DM no acepta el viaje${node ? ` a ${node.name}` : ''} por ahora.`);
   };
+  // ---- Phase 2: rolls the DM asks for, secret rolls and changes by hand (dmRolls.js, dmAdjust.js)
+  const dmLocked = () => {
+    const lock = outOfCombatBlock(encounterOf(''), 'check');
+    return lock ? 'Con un combate abierto, las tiradas y los retoques esperan a que se cierre.' : null;
+  };
+  // form: { characterIds, kind, key, dc, mode, forced }
+  const askRolls = form => {
+    const locked = dmLocked();
+    if (locked) return { ok: false, error: locked };
+    const res = createAsks(dmTableRef.current, form);
+    if (!res.ok) return res;
+    setDmTable(res.table);
+    pushSystemMessage(describeAsks(res.asks, id => memberSheet(partyRef.current, id)?.name));
+    return res;
+  };
+  // Rolled by its player (an intent the room already checked) or by the DM («Tirar ya»)
+  const rollDmAsk = (askId, playerId = null) => {
+    const answer = text => (playerId ? tell(playerId, text) : setOnlineNotice(text));
+    const ask = askById(dmTableRef.current, askId);
+    if (!ask) {
+      answer('Esa tirada ya no está pendiente.');
+      return;
+    }
+    const locked = dmLocked();
+    if (locked) {
+      answer(locked);
+      return;
+    }
+    const sheet = memberSheet(partyRef.current, ask.characterId);
+    if (!sheet) {
+      setDmTable(t => cancelAsk(t, askId));
+      return;
+    }
+    const res = answerAsk(dmTableRef.current, askId, sheet, sides => rollDie(sides, { silent: true }));
+    if (!res.ok) {
+      answer(res.error);
+      return;
+    }
+    setDmTable(res.table);
+    sayTo(ask.characterId)(res.text);
+  };
+  const forceDmAsk = (askId, forced) => setDmTable(t => setAskForced(t, askId, forced));
+  const dropDmAsk = askId => {
+    const ask = askById(dmTableRef.current, askId);
+    if (!ask) return;
+    setDmTable(t => cancelAsk(t, askId));
+    const name = memberSheet(partyRef.current, ask.characterId)?.name;
+    pushSystemMessage(`🎲 El DM retira la tirada de ${askLabel(ask)}${name ? ` de ${name}` : ''}.`);
+  };
+  // A secret roll: only the DM sees it (their private log)
+  const rollSecret = ({ characterId, ...spec }) => {
+    const locked = dmLocked();
+    if (locked) return { ok: false, error: locked };
+    const res = secretRoll(dmTableRef.current, memberSheet(partyRef.current, characterId), spec, sides => rollDie(sides, { silent: true }));
+    if (res.ok) setDmTable(res.table);
+    return res;
+  };
+  // A change by hand (gold, items, XP, HP, conditions); `announce`: a line in the chronicle
+  const adjustParty = (adj, { announce = true } = {}) => {
+    const locked = dmLocked();
+    if (locked) return { ok: false, error: locked };
+    const res = applyDmAdjustment(partyRef.current, adj);
+    if (!res.ok) return res;
+    setParty(res.party);
+    setDmTable(t => addLogEntry(t, 'adjust', `${announce ? '' : '(en silencio) '}${res.text}`));
+    if (announce) pushSystemMessage(res.text);
+    return res;
+  };
   const dmOnly = () => setOnlineNotice('Con DM humano no juegas con personajes: sus acciones, su equipo y su nivel los decide su jugador. Tú narras, susurras y decides los viajes.');
   // The characters of absent players the DM took (they act with them until the player comes back)
   const dmHeroes = humanDm && room ? heroes.filter(h => dmHolds(room, h.id)) : [];
@@ -2010,7 +2089,7 @@ export default function TavernApp({
           <button
             onClick={() => setIsDmTableOpen(true)}
             className="shrink-0 relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold bg-violet-950/70 border-violet-600/60 text-violet-200 hover:text-violet-100"
-            title="Mesa del DM: peticiones, susurros y notas privadas"
+            title="Mesa del DM: peticiones, tiradas, retoques, susurros y notas privadas"
           >
             <Drama className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Mesa del DM</span>
@@ -2243,6 +2322,8 @@ export default function TavernApp({
             onWhisper={whisper}
             onNotes={saveDmNotes}
             onAnswer={answerRequest}
+            heroes={heroes}
+            dmTools={{ askRolls, rollAsk: rollDmAsk, forceAsk: forceDmAsk, dropAsk: dropDmAsk, rollSecret, adjust: adjustParty }}
           />
         </OpenedOnce>
       )}

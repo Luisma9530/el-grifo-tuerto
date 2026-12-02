@@ -27,7 +27,8 @@ const ABILITIES = ['fue', 'des', 'con', 'int', 'sab', 'car'];
 // 'travel': while the party is apart, a player moves their own group on the map
 const ACT_KINDS = ['text', 'check', 'attack', 'spell', 'item', 'travel'];
 // What a human DM never does: they direct, the players play their characters
-const DM_NEVER = ['claim', 'vote', 'act', 'create', 'equip', 'levelUp', 'combat'];
+// (the rolls the DM asks for are rolled from the DM's own table, not as a player)
+const DM_NEVER = ['claim', 'vote', 'act', 'create', 'equip', 'levelUp', 'combat', 'rollAnswer'];
 // ...but what they may do with the character of an absent player they took (equipment and level stay the player's)
 const DM_MAY_HOLD = ['act', 'combat'];
 const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn', 'move', 'dash', 'disengage'];
@@ -61,6 +62,11 @@ export function sanitizeIntent(raw) {
       // Human DM: a player asks the DM to move the party to a node of the map
       const nodeId = id(raw.nodeId);
       return nodeId ? { ok: true, intent: { type: 'travelRequest', nodeId } } : bad;
+    }
+    case 'rollAnswer': {
+      // Human DM: a player rolls a check the DM asked their character for (see dmRolls.js)
+      const askId = id(raw.askId);
+      return askId && characterId ? { ok: true, intent: { type: 'rollAnswer', askId, characterId } } : bad;
     }
     case 'whisperKey': {
       // Human DM: the public half of the key the DM's whispers are encrypted with (see whispers.js)
@@ -212,7 +218,7 @@ export function describeQueued(name, kind, payload, extra = {}) {
 /**
  * Check an intent from `playerId` and apply it.
  * @param game { characterIds, names: {id: name}, inCombat, turnCharacterId, combatBusy, labelFor?(kind, payload, characterId),
- *   sceneOf?(characterId) }  sceneOf: with the party apart each group has its own fight
+ *   sceneOf?(characterId), askOf?(askId) }  askOf: a roll a human DM asked for ({ characterId }) or null  sceneOf: with the party apart each group has its own fight
  *   ({ inCombat, turnCharacterId, combatBusy, finished }); without it, the party's (the fields above)
  * @returns {{ ok: true, room, combat?: { characterId, action }, queued?: item }
  *         | { ok: false, error }}
@@ -245,6 +251,16 @@ export function applyIntent(room, game, playerId, intent) {
       const label = game.labelFor?.('travel', { nodeId: intent.nodeId }) || '';
       const res = addRequest(room, playerId, { kind: 'travel', payload: { nodeId: intent.nodeId }, label }, game.now ? game.now() : Date.now());
       return res.ok ? { ok: true, room: res.room, request: res.request } : res;
+    }
+    case 'rollAnswer': {
+      // The DM asked this character for a roll: its player rolls it (the host rolls the dice)
+      if (!isDmRoom(room)) return { ok: false, error: 'Esta sala no tiene DM humano.' };
+      if (!known(intent.characterId)) return { ok: false, error: 'Ese personaje no está en el grupo.' };
+      if (!canControl(room, playerId, intent.characterId)) return { ok: false, error: `No controlas a ${nameOf(intent.characterId)}.` };
+      const ask = game.askOf?.(intent.askId);
+      if (!ask) return { ok: false, error: 'Esa tirada ya no está pendiente.' };
+      if (ask.characterId !== intent.characterId) return { ok: false, error: `Esa tirada es de ${nameOf(ask.characterId)}.` };
+      return { ok: true, room, direct: { kind: 'rollAnswer', askId: intent.askId, characterId: intent.characterId } };
     }
     case 'claim':
       return wrap(claimCharacter(room, playerId, intent.characterId, characterIds));
