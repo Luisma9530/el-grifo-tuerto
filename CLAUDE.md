@@ -129,6 +129,11 @@ Los números de línea son orientativos: confírmalos con grep.
   `forced` nunca se comparte. Las tiradas secretas y los retoques van al registro privado del DM; los
   retoques se cuentan en la crónica salvo que el DM los haga en silencio. A 0 PG por un retoque, inconsciente
   hasta que lo curen. Con un combate abierto, tiradas y retoques esperan.
+- **DM humano, acciones de los jugadores:** como el DM no tiene personaje, cada jugador compra y vende
+  (`trade`, `tradeAt` de `shops.js`; las tiendas del lugar van en la sección `shops` del snapshot), pide en
+  la taberna (`drink`) y pasa objetos de su personaje a un compañero (`transfer`); el anfitrión lo comprueba
+  y lo aplica. Los descansos los pide un jugador y el DM acepta o rechaza (`restRequest`, petición `rest`).
+  Quién deja el grupo y abandonar misiones siguen siendo cosa del DM.
 - **Cuenta opcional:** sin iniciar sesión todo funciona igual (navegador + JSON). Con sesión,
   el jugador sube a la nube las partidas que quiera; las ya subidas se actualizan solas
   (`autoSync.js`) solo si la copia de la nube sigue siendo la última que sincronizó ese

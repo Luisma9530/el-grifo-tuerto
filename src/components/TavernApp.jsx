@@ -40,7 +40,7 @@ import {
 import { resolveAttack, describeAttack } from '../utils/combat';
 import { skillModifier, getSkill } from '../utils/characterBuilder';
 import {
-  openShop, shopKey, currentNode, isAtTavern, shopsAt, buyItem, sellItem, describeTrade, describeShopsForPrompt, normalizeShops, SHOP_TYPES
+  openShop, shopKey, currentNode, isAtTavern, shopsAt, buyItem, sellItem, describeTrade, describeShopsForPrompt, normalizeShops, SHOP_TYPES, tradeAt
 } from '../utils/shops';
 import { drinkPotion, healingDice, formatCoins } from '../utils/items';
 import { generateLoot, describeLoot } from '../utils/loot';
@@ -71,6 +71,7 @@ import { LOCAL_CONTROLLER } from '../utils/party';
 import { onlineConfig, roomLink } from '../online/transport';
 import { useHostRoom, wasOnline, storedPlayerName, storePlayerName } from '../online/useOnlineRoom';
 import { buildSections } from '../online/snapshot';
+import { TAVERN_MENU } from '../data/gameData';
 import {
   ownerOf, controllerOf, canControl, playerName, claimCharacter, releaseCharacter, breakTie, closeVote, removePlayer, dequeueAction, enqueueAction, setShareScenes
 } from '../online/room';
@@ -1340,10 +1341,13 @@ export default function TavernApp({
   };
 
   // When ordering a drink from Duncan's tavern menu (the acting member drinks, the purse pays)
-  const handleOrderDrink = (drink) => {
-    const lock = outOfCombatBlock(encounterOf(laneOf()), 'drink');
+  // (online with a human DM, a player orders for their own character: actorId)
+  const handleOrderDrink = (drink, actorId = character.id) => {
+    const { character, setCharacter, pushSystemMessage } = actorTools(actorId);
+    if (!character) return;
+    const lock = outOfCombatBlock(encounterOf(laneOf(actorId)), 'drink');
     if (lock) { pushSystemMessage(lock); return; }
-    if (character.gold < drink.cost) return;
+    if (character.gold < drink.cost) { pushSystemMessage(`🍺 No llega la bolsa: ${drink.name} cuesta ${drink.cost} po.`); return; }
     const updated = {
       ...character,
       gold: character.gold - drink.cost,
@@ -1570,6 +1574,9 @@ export default function TavernApp({
     nodeIds: (worldState.mapNodes || []).filter(n => n.status !== 'locked').map(n => n.id),
     // A roll a human DM asked for, still pending (see dmRolls.js)
     askOf: askId => (dmTableRef.current.enabled ? askById(dmTableRef.current, askId) : null),
+    // With a human DM the players shop and order at the tavern themselves (see protocol.js)
+    shopTypes: shopsAt(currentNode(worldState), worldState),
+    atTavern: isAtTavern(worldState),
     labelFor: (kind, payload, characterId) => (kind === 'travel'
       ? worldState.mapNodes?.find(n => n.id === payload.nodeId)?.name || ''
       : labelFor(kind, payload, heroes.find(h => h.id === characterId)))
@@ -1590,6 +1597,31 @@ export default function TavernApp({
     // A roll the human DM asked this character for: the game rolls it now
     if (direct.kind === 'rollAnswer') {
       rollDmAsk(direct.askId, playerId);
+      return;
+    }
+    // With a human DM: shopping, the tavern's menu and sharing items, each player with their own character
+    if (direct.kind === 'trade') {
+      const node = currentNode(worldState);
+      const sheet = memberSheet(partyRef.current, direct.characterId);
+      const res = tradeAt(shops, sheet, { node, world: worldState, type: direct.shopType, op: direct.op, key: direct.key, itemId: direct.itemId });
+      if (!res.ok) {
+        tell(playerId, res.error);
+        return;
+      }
+      updateMemberState(direct.characterId, normalizeEquipment(res.character));
+      setShops(res.shops);
+      sayTo(direct.characterId)(`${sheet.name}: ${describeTrade(direct.op, res.item, res.price, res.shop)}`);
+      if (res.price >= 100) recordEvent(`${sheet.name} ${direct.op === 'buy' ? 'compra' : 'vende'} ${res.item.name}`);
+      return;
+    }
+    if (direct.kind === 'drink') {
+      const drink = TAVERN_MENU.find(d => d.id === direct.drinkId);
+      if (drink) handleOrderDrink(drink, direct.characterId);
+      return;
+    }
+    if (direct.kind === 'transfer') {
+      const error = handleTransferItem(direct.characterId, direct.toId, direct.itemId);
+      if (error) tell(playerId, error);
       return;
     }
     // A finished fight of their group, closed by one of its players
@@ -1719,11 +1751,13 @@ export default function TavernApp({
       lanes, isGenerating: Boolean(lanes['']?.generating), combatBusy: Boolean(lanes['']?.combat),
       pendingRecruit, aiActive: !humanDm && (geminiKeys.length > 0 || online.lenders.length > 0),
       // The rolls a human DM asked for, without the outcome they may have decided (see dmRolls.js)
-      dmAsks: humanDm ? publicAsks(dmTable) : []
+      dmAsks: humanDm ? publicAsks(dmTable) : [],
+      // With a human DM each player shops with their own character: the shops of this place
+      shops: humanDm ? shopsAt(currentNode(worldState), worldState).map(type => openShop(shops, { node: currentNode(worldState), world: worldState, type })?.shop).filter(Boolean) : []
     }));
     // `online.publish` is stable; the room itself is added by the session
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomIsOpen, campaignTitle, worldState, party, messages, suggestedActions, encounters, quests, events, summary, lanes, pendingRecruit, geminiKeys.length, online.lenders.length, humanDm, dmTable.asks]);
+  }, [roomIsOpen, campaignTitle, worldState, party, messages, suggestedActions, encounters, quests, events, summary, lanes, pendingRecruit, geminiKeys.length, online.lenders.length, humanDm, dmTable.asks, shops]);
 
   // Each member records who plays it (`controlledBy`): a player id, or the local one for the host
   const ownersKey = room ? heroIds.map(id => `${id}:${ownerOf(room, id)}`).join('|') : `off:${heroIds.join('|')}`;
@@ -1925,6 +1959,11 @@ export default function TavernApp({
       taken = res.request;
       return res.room;
     });
+    if (taken?.kind === 'rest') {
+      if (accepted) handleRest(taken.payload?.kind === 'long' ? 'long' : 'short');
+      else tell(taken.playerId, `✋ El DM no acepta el descanso ${taken.payload?.kind === 'long' ? 'largo' : 'corto'} por ahora.`);
+      return;
+    }
     if (!taken || taken.kind !== 'travel') return;
     const node = worldState.mapNodes?.find(n => n.id === taken.payload?.nodeId);
     if (accepted && node) handleTravelToNode(node, undefined, { askedBy: playerName(room, taken.playerId) });
@@ -1998,7 +2037,7 @@ export default function TavernApp({
     if (announce) pushSystemMessage(res.text);
     return res;
   };
-  const dmOnly = () => setOnlineNotice('Con DM humano no juegas con personajes: sus acciones, su equipo y su nivel los decide su jugador. Tú narras, susurras y decides los viajes.');
+  const dmOnly = () => setOnlineNotice('Con DM humano no juegas con personajes: sus acciones, su equipo, sus compras y su nivel los decide su jugador. Tú narras, susurras y decides viajes y descansos.');
   // The characters of absent players the DM took (they act with them until the player comes back)
   const dmHeroes = humanDm && room ? heroes.filter(h => dmHolds(room, h.id)) : [];
   const dmActs = dmHeroes.some(h => h.id === character.id);

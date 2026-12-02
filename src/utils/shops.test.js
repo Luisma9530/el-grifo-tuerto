@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   settlementOf, shopsAt, openShop, generateStock, seededRng, buyItem, sellItem, sellPrice, shopBuys, shopRows,
-  normalizeShops, describeShopsForPrompt, SETTLEMENTS, isAtTavern
+  normalizeShops, describeShopsForPrompt, SETTLEMENTS, isAtTavern, tradeAt
 } from './shops';
 import { makeItem, catalogByKey, formatCoins, drinkPotion, healingDice, addItem, catalogEntry, inventoryWeight } from './items';
 import { normalizeEquipment, equipItem, setWornArmor } from './equipment';
@@ -203,5 +203,30 @@ describe('saving', () => {
     expect(normalizeShops({ a: { type: 'nope', stock: [] }, b: { type: 'general', stock: [{ key: 'gear:rope', qty: 2 }, { key: 'gear:dragon', qty: 1 }] } }))
       .toEqual({ b: { type: 'general', stock: [{ key: 'gear:rope', qty: 2 }] } });
     expect(Object.keys(SETTLEMENTS)).toContain('tavern');
+  });
+});
+
+describe('a player trades with their own character (human DM tables)', () => {
+  it('opens the shop if needed, buys and sells with that sheet', () => {
+    const hero = { id: 'brena', name: 'Brena', gold: 100, inventory: [] };
+    const shop = openShop({}, { node: city, world: customWorld, type: 'alchemist' }).shop;
+    const key = shop.stock.find(s => s.qty > 0).key;
+    const bought = tradeAt({}, hero, { node: city, world: customWorld, type: 'alchemist', op: 'buy', key });
+    expect(bought.ok).toBe(true);
+    expect(bought.character.inventory).toHaveLength(1);
+    expect(bought.character.gold).toBeLessThan(100);
+    expect(bought.shops[shop.key].stock.find(s => s.key === key).qty).toBe(shop.stock.find(s => s.key === key).qty - 1);
+    const sold = tradeAt(bought.shops, bought.character, { node: city, world: customWorld, type: 'alchemist', op: 'sell', itemId: bought.character.inventory[0].id });
+    expect(sold.ok).toBe(true);
+    expect(sold.character.inventory).toEqual([]);
+  });
+
+  it('only at the shops of that place, with gold enough', () => {
+    const hero = { id: 'brena', name: 'Brena', gold: 0, inventory: [] };
+    expect(tradeAt({}, hero, { node: { id: 'x', name: 'Bosque' }, world: customWorld, type: 'smith', op: 'buy', key: 'weapon:dagger' }).error).toMatch(/no hay esa tienda/);
+    const shop = openShop({}, { node: city, world: customWorld, type: 'smith' }).shop;
+    expect(tradeAt({}, hero, { node: city, world: customWorld, type: 'smith', op: 'buy', key: shop.stock[0].key }).error).toMatch(/No te llega/);
+    expect(tradeAt({}, null, { node: city, world: customWorld, type: 'smith', op: 'buy', key: 'x' }).ok).toBe(false);
+    expect(tradeAt({}, hero, { node: city, world: customWorld, type: 'smith', op: 'steal', key: 'x' }).ok).toBe(false);
   });
 });

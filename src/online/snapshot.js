@@ -70,7 +70,7 @@ export const publicRoom = room => ({
 /**
  * Every section of the shared state.
  * @param game the host's state: { title, world, party, messages, suggestedActions, encounter, encounters, lanes,
- *   quests, events, summary, isGenerating, combatBusy, pendingRecruit, room, aiActive, dmAsks }
+ *   quests, events, summary, isGenerating, combatBusy, pendingRecruit, room, aiActive, dmAsks, shops }
  *   dmAsks: the rolls a human DM asked for, already without the outcome the DM may have
  *   decided (publicAsks of dmRolls.js); only the known fields are copied again here
  */
@@ -102,6 +102,8 @@ export function buildSections(game) {
     },
     chronicle: chronicleForPlayers(game.messages || []).map(publicMessage),
     room: game.room ? publicRoom(game.room) : null,
+    // With a human DM, the shops of the party's place (each player trades with their own character)
+    shops: (Array.isArray(game.shops) ? game.shops : []).map(sh => ({ key: sh.key, type: sh.type, nodeId: sh.nodeId, place: sh.place, size: sh.size, stock: sh.stock })),
     dmAsks: (Array.isArray(game.dmAsks) ? game.dmAsks : []).map(a => ({ id: a.id, characterId: a.characterId, kind: a.kind, key: a.key, dc: a.dc, mode: a.mode, label: a.label }))
   };
 }

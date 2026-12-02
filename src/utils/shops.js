@@ -268,6 +268,23 @@ export function sellItem(character, shop, itemId) {
   };
 }
 
+/**
+ * Buy or sell at a shop of this node with one character (a player of a human DM's
+ * table trades from their own screen; the host checks it here). The shop is opened
+ * (its stock generated) if it was not yet.
+ * @param {{ node, world, type, op: 'buy' | 'sell', key?, itemId? }} trade
+ * @returns {{ ok: true, shops, shop, character, item, price } | { ok: false, error }}
+ */
+export function tradeAt(shops, character, { node, world, type, op, key = null, itemId = null }) {
+  if (!character) return { ok: false, error: 'Elige un personaje.' };
+  if (!shopsAt(node, world).includes(type)) return { ok: false, error: 'Aquí no hay esa tienda.' };
+  const opened = openShop(shops, { node, world, type });
+  if (!opened) return { ok: false, error: 'Aquí no hay esa tienda.' };
+  const result = op === 'sell' ? sellItem(character, opened.shop, itemId) : op === 'buy' ? buyItem(character, opened.shop, key) : { ok: false, error: 'Mensaje no válido.' };
+  if (!result.ok) return result;
+  return { ...result, shops: { ...opened.shops, [result.shop.key]: result.shop } };
+}
+
 /** One line for the chronicle: "🛒 Compra Espada larga por 15 po en la Herrería y armería." */
 export function describeTrade(kind, item, price, shop) {
   return `🛒 ${kind === 'buy' ? 'Compra' : 'Vende'} ${item.name} por ${formatCoins(price)} en ${SHOP_TYPES[shop.type].name.toLowerCase()} (${shop.place}).`;

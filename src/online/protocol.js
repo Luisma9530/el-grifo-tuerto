@@ -28,7 +28,7 @@ const ABILITIES = ['fue', 'des', 'con', 'int', 'sab', 'car'];
 const ACT_KINDS = ['text', 'check', 'attack', 'spell', 'item', 'travel'];
 // What a human DM never does: they direct, the players play their characters
 // (the rolls the DM asks for are rolled from the DM's own table, not as a player)
-const DM_NEVER = ['claim', 'vote', 'act', 'create', 'equip', 'levelUp', 'combat', 'rollAnswer'];
+const DM_NEVER = ['claim', 'vote', 'act', 'create', 'equip', 'levelUp', 'combat', 'rollAnswer', 'trade', 'drink', 'transfer', 'restRequest'];
 // ...but what they may do with the character of an absent player they took (equipment and level stay the player's)
 const DM_MAY_HOLD = ['act', 'combat'];
 const COMBAT_TYPES = ['attack', 'spell', 'equip', 'dodge', 'flee', 'escape', 'potion', 'endTurn', 'move', 'dash', 'disengage'];
@@ -62,6 +62,34 @@ export function sanitizeIntent(raw) {
       // Human DM: a player asks the DM to move the party to a node of the map
       const nodeId = id(raw.nodeId);
       return nodeId ? { ok: true, intent: { type: 'travelRequest', nodeId } } : bad;
+    }
+    case 'restRequest':
+      // Human DM: a player asks the DM for a rest of the whole party
+      return raw.kind === 'short' || raw.kind === 'long' ? { ok: true, intent: { type: 'restRequest', kind: raw.kind } } : bad;
+    case 'trade': {
+      // Human DM: a player buys or sells at a shop of this place with their own character
+      const shopType = id(raw.shopType);
+      if (!characterId || !shopType) return bad;
+      if (raw.op === 'buy') {
+        const key = id(raw.key);
+        return key ? { ok: true, intent: { type: 'trade', characterId, shopType, op: 'buy', key } } : bad;
+      }
+      if (raw.op === 'sell') {
+        const itemId = id(raw.itemId);
+        return itemId ? { ok: true, intent: { type: 'trade', characterId, shopType, op: 'sell', itemId } } : bad;
+      }
+      return bad;
+    }
+    case 'drink': {
+      // Human DM: a player orders from the tavern's menu for their own character
+      const drinkId = id(raw.drinkId);
+      return characterId && drinkId ? { ok: true, intent: { type: 'drink', characterId, drinkId } } : bad;
+    }
+    case 'transfer': {
+      // Human DM: a player gives an item of their own character to a companion
+      const toId = id(raw.toId);
+      const itemId = id(raw.itemId);
+      return characterId && toId && itemId ? { ok: true, intent: { type: 'transfer', characterId, toId, itemId } } : bad;
     }
     case 'rollAnswer': {
       // Human DM: a player rolls a check the DM asked their character for (see dmRolls.js)
@@ -218,7 +246,8 @@ export function describeQueued(name, kind, payload, extra = {}) {
 /**
  * Check an intent from `playerId` and apply it.
  * @param game { characterIds, names: {id: name}, inCombat, turnCharacterId, combatBusy, labelFor?(kind, payload, characterId),
- *   sceneOf?(characterId), askOf?(askId) }  askOf: a roll a human DM asked for ({ characterId }) or null  sceneOf: with the party apart each group has its own fight
+ *   sceneOf?(characterId), askOf?(askId), shopTypes?, atTavern? }  askOf: a roll a human DM asked for ({ characterId }) or null;
+ *   shopTypes: the shops of the party's place; atTavern: the tavern's menu is offered there  sceneOf: with the party apart each group has its own fight
  *   ({ inCombat, turnCharacterId, combatBusy, finished }); without it, the party's (the fields above)
  * @returns {{ ok: true, room, combat?: { characterId, action }, queued?: item }
  *         | { ok: false, error }}
@@ -251,6 +280,29 @@ export function applyIntent(room, game, playerId, intent) {
       const label = game.labelFor?.('travel', { nodeId: intent.nodeId }) || '';
       const res = addRequest(room, playerId, { kind: 'travel', payload: { nodeId: intent.nodeId }, label }, game.now ? game.now() : Date.now());
       return res.ok ? { ok: true, room: res.room, request: res.request } : res;
+    }
+    case 'restRequest': {
+      // With a human DM the players ask for a rest; the DM accepts or not (dmRoom.js)
+      if (!isDmRoom(room)) return { ok: false, error: 'Los descansos los decide el anfitrión.' };
+      if (game.inCombat) return { ok: false, error: 'No se puede descansar en mitad de un combate.' };
+      if (!claimOf(room, playerId)) return { ok: false, error: 'Primero elige o crea tu personaje.' };
+      const res = addRequest(room, playerId, { kind: 'rest', payload: { kind: intent.kind }, label: intent.kind === 'long' ? 'descanso largo' : 'descanso corto' }, game.now ? game.now() : Date.now());
+      return res.ok ? { ok: true, room: res.room, request: res.request } : res;
+    }
+    case 'trade':
+    case 'drink':
+    case 'transfer': {
+      // With a human DM (who has no character) each player shops, orders at the tavern and
+      // shares items with their own character; the host applies it with the rules (shops.js, party.js)
+      if (!isDmRoom(room)) return { ok: false, error: 'Esto lo hace el anfitrión en su pantalla.' };
+      if (!known(intent.characterId)) return { ok: false, error: 'Ese personaje no está en el grupo.' };
+      if (!canControl(room, playerId, intent.characterId)) return { ok: false, error: `No controlas a ${nameOf(intent.characterId)}.` };
+      if (sceneOf(intent.characterId).inCombat || sceneOf(intent.characterId).finished) return { ok: false, error: 'Con un combate abierto, esto espera a que se cierre.' };
+      if (intent.type === 'transfer' && !known(intent.toId)) return { ok: false, error: 'Ese compañero no está en el grupo.' };
+      if (intent.type === 'trade' && !(game.shopTypes || []).includes(intent.shopType)) return { ok: false, error: 'Aquí no hay esa tienda.' };
+      if (intent.type === 'drink' && !game.atTavern) return { ok: false, error: 'Aquí no hay taberna.' };
+      const { type, ...rest } = intent;
+      return { ok: true, room, direct: { kind: type, ...rest } };
     }
     case 'rollAnswer': {
       // The DM asked this character for a roll: its player rolls it (the host rolls the dice)
