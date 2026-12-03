@@ -28,7 +28,9 @@ export const POTION_NAME_HINTS = [
 
 /**
  * Adventuring gear sold by general stores. `uses`: consumables with charges.
- * `type` is the inventory type the item gets.
+ * `type` is the inventory type the item gets. Consumables that act on conditions
+ * (items.js, applyCuringItem): `cures` { ids, count?, exhaustion? } ends them,
+ * `grants` (a condition spec) gives one.
  */
 export const GEAR = [
   { id: 'backpack', name: 'Mochila', price: 2, weight: 2.5, type: 'gear', desc: 'Lleva hasta 15 kg de equipo' },
@@ -52,7 +54,11 @@ export const GEAR = [
   { id: 'thievesTools', name: 'Herramientas de ladrón', price: 25, weight: 0.5, type: 'tool', desc: 'Para abrir cerraduras y desarmar trampas' },
   { id: 'componentPouch', name: 'Saquito de componentes', price: 25, weight: 1, type: 'tool', desc: 'Componentes materiales de conjuros' },
   { id: 'holyWater', name: 'Agua bendita', price: 25, weight: 0.5, type: 'gear', desc: 'Daña a infernales y muertos vivientes' },
-  { id: 'antitoxin', name: 'Antitoxina', price: 50, weight: 0, type: 'gear', desc: 'Ventaja contra el veneno durante 1 hora' },
+  // Antitoxin (SRD: Advantage against poison for 1 hour; here, until a short rest). It cures nothing.
+  { id: 'antitoxin', name: 'Antitoxina', price: 50, weight: 0, type: 'consumable', uses: 1, effect: 'Ventaja en las salvaciones contra el veneno hasta un descanso corto (no cura)', grants: { id: 'antitoxina', duration: { rest: 'short' } } },
+  // Antidote: NOT in the SRD, an item of this game. It ends Poisoned at once (`cures`,
+  // the shape of data/spellConditions.js); twice the Antitoxin because it cures for sure.
+  { id: 'antidote', name: 'Antídoto', price: 100, weight: 0, type: 'consumable', uses: 1, effect: 'Cura el estado envenenado al momento', cures: { ids: ['envenenado'] } },
   { id: 'explorersPack', name: 'Equipo de explorador', price: 10, weight: 27.5, type: 'gear', desc: 'Mochila, saco de dormir, raciones, cuerda, yesquero y antorchas' },
   { id: 'dungeoneersPack', name: 'Equipo de dungeon', price: 12, weight: 27.5, type: 'gear', desc: 'Mochila, palanca, martillo, pitones, antorchas, raciones y cuerda' }
 ];
@@ -61,5 +67,5 @@ export const GEAR = [
 export const GEAR_NAME_HINTS = [
   ['equipo de explorador', 'explorersPack'], ['equipo de dungeon', 'dungeoneersPack'],
   ['herramientas de ladrón', 'thievesTools'], ['útiles de sanador', 'healersKit'], ['palanca', 'crowbar'],
-  ['saquito de componentes', 'componentPouch'], ['agua bendita', 'holyWater'], ['antitoxina', 'antitoxin']
+  ['saquito de componentes', 'componentPouch'], ['agua bendita', 'holyWater'], ['antitoxina', 'antitoxin'], ['antídoto', 'antidote']
 ];

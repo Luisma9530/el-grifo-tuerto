@@ -5,7 +5,7 @@ import { CLASSES, FEATS, BACKGROUNDS, SPECIES, ABILITIES, LEVEL_1_PROFICIENCY_BO
 import { SPELLS, CLASS_SPELLCASTING, MAGIC_INITIATE, SPECIES_CANTRIPS } from '../data/spells';
 import { SPELL_PROGRESSION, CANTRIP_UPGRADE_LEVELS } from '../data/progression';
 import { wearsUntrainedArmor } from './equipment';
-import { attackModifiers, rollD20, removeConditions, reduceExhaustion, restConditions, conditionName } from './conditions';
+import { attackModifiers, rollD20, restConditions, cureConditions } from './conditions';
 import { spellConditions, TOUCH_SPELLS } from '../data/spellConditions';
 
 const mod = score => Math.floor(((Number(score) || 10) - 10) / 2);
@@ -332,25 +332,7 @@ export const spellCures = spellId => Boolean(spellConditions(spellId)?.cures);
  * @returns {{ creature, cured: string[] }}  cured: names of what it ended
  */
 export function cureWithSpell(creature, spellId) {
-  const cures = spellConditions(spellId)?.cures;
-  if (!cures || !creature) return { creature, cured: [] };
-  const cured = [];
-  let left = cures.count || Infinity;
-  const { creature: next, removed } = removeConditions(creature, c => {
-    if (left <= 0 || !cures.ids.includes(c.id)) return false;
-    left -= 1;
-    return true;
-  });
-  let out = next;
-  removed.forEach(c => cured.push(conditionName(c.id)));
-  if (cures.exhaustion && left > 0) {
-    const tired = reduceExhaustion(out, cures.exhaustion);
-    if (tired.before > tired.after) {
-      out = tired.creature;
-      cured.push(tired.after ? `un nivel de Agotamiento (queda en ${tired.after})` : 'el Agotamiento');
-    }
-  }
-  return { creature: out, cured };
+  return cureConditions(creature, spellConditions(spellId)?.cures);
 }
 
 /**

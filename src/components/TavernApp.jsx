@@ -46,7 +46,7 @@ import { skillModifier, getSkill } from '../utils/characterBuilder';
 import {
   openShop, shopKey, currentNode, isAtTavern, shopsAt, buyItem, sellItem, describeTrade, describeShopsForPrompt, normalizeShops, SHOP_TYPES, tradeAt
 } from '../utils/shops';
-import { drinkPotion, healingDice, formatCoins } from '../utils/items';
+import { drinkPotion, healingDice, formatCoins, curingEffect, applyCuringItem } from '../utils/items';
 import { generateLoot, describeLoot } from '../utils/loot';
 import {
   normalizeQuests, applyQuestChanges, abandonQuest, describeQuestChange, questFact, unseenQuestCount
@@ -1414,6 +1414,15 @@ export default function TavernApp({
       }
       setCharacter(result.character);
       pushSystemMessage(`🧪 ${character.name} bebe ${item.name} y recupera ${result.healed} puntos de golpe (${result.character.hp}/${result.character.maxHp}).`);
+      return;
+    }
+    // Antidote, Antitoxin: the game applies them (items.js), nothing for Duncan to decide
+    if (curingEffect(item)) {
+      const result = applyCuringItem(character, item.id);
+      if (!result.ok) { pushSystemMessage(`🧪 ${result.error}`); return; }
+      setCharacter(result.character);
+      const what = [result.cured.length ? `se libra de: ${result.cured.join(', ').toLowerCase()}` : '', result.granted ? 'tiene ventaja en las salvaciones contra el veneno hasta un descanso corto' : ''].filter(Boolean).join(' y ');
+      pushSystemMessage(`🧪 ${character.name} usa ${item.name}: ${what}.`);
       return;
     }
     const updated = {

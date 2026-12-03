@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   settlementOf, shopsAt, openShop, generateStock, seededRng, buyItem, sellItem, sellPrice, shopBuys, shopRows,
-  normalizeShops, describeShopsForPrompt, SETTLEMENTS, isAtTavern, tradeAt
+  normalizeShops, describeShopsForPrompt, SETTLEMENTS, SHOP_TYPES, isAtTavern, tradeAt
 } from './shops';
 import { makeItem, catalogByKey, formatCoins, drinkPotion, healingDice, addItem, catalogEntry, inventoryWeight } from './items';
 import { normalizeEquipment, equipItem, setWornArmor } from './equipment';
@@ -68,6 +68,13 @@ describe('stock', () => {
       expect(generateStock('alchemist', 3, seededRng(`c${i}`)).some(s => s.key === 'potion:supremeHealing')).toBe(false);
     }
     expect(generateStock('general', 1, seededRng('d')).every(s => s.key.startsWith('gear:'))).toBe(true);
+    // The Antidote (not SRD) is only at the apothecary; the Antitoxin at both
+    expect(SHOP_TYPES.alchemist.gear).toEqual(expect.arrayContaining(['antitoxin', 'antidote']));
+    for (let n = 0; n < 10; n++) expect(generateStock('general', 3, seededRng(`g${n}`)).some(s => s.key === 'gear:antidote')).toBe(false);
+    expect(Array.from({ length: 10 }, (_, n) => generateStock('alchemist', 3, seededRng(`a${n}`))).some(st => st.some(s => s.key === 'gear:antidote'))).toBe(true);
+    expect(shopBuys({ type: 'alchemist' }, makeItem('gear:antidote'))).toBe(true);
+    expect(shopBuys({ type: 'general' }, makeItem('gear:antidote'))).toBe(false);
+    expect(shopBuys({ type: 'general' }, makeItem('gear:antitoxin'))).toBe(true);
   });
 
   it('is generated once and kept: entering again shows the same counter', () => {

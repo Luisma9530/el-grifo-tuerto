@@ -30,9 +30,11 @@ export const SETTLEMENTS = {
 /** Shop types. `reply`: the id Duncan uses in his structured reply. `kinds`: catalog kinds it sells and buys. */
 export const SHOP_TYPES = {
   smith: { name: 'Herrería y armería', short: 'Herrero', reply: 'herrero', icon: '⚒️', kinds: ['weapon', 'armor'] },
-  alchemist: { name: 'Boticario', short: 'Boticario', reply: 'alquimista', icon: '⚗️', kinds: ['potion'], gear: ['healersKit', 'antitoxin', 'holyWater'] },
+  alchemist: { name: 'Boticario', short: 'Boticario', reply: 'alquimista', icon: '⚗️', kinds: ['potion'], gear: ['healersKit', 'antitoxin', 'antidote', 'holyWater'] },
   general: { name: 'Tienda general', short: 'Tienda', reply: 'general', icon: '🎒', kinds: ['gear'] }
 };
+/** Gear only the apothecary sells (and buys). */
+const APOTHECARY_ONLY = ['antidote'];
 export const SHOP_REPLY_IDS = Object.fromEntries(Object.entries(SHOP_TYPES).map(([id, t]) => [t.reply, id]));
 
 /** Size of the stall a shop opened away from any settlement has (a pedlar, a camp...). */
@@ -142,7 +144,8 @@ export function generateStock(type, size, rng = Math.random) {
     if (size >= 3 && rng() < 0.35) add('potion:superiorHealing', 1);
     SHOP_TYPES.alchemist.gear.forEach(id => add(`gear:${id}`, between(rng, 0, size + 1)));
   } else if (type === 'general') {
-    const gear = size >= 2 ? GEAR.map(g => g.id) : SMALL_GEAR;
+    // The Antidote (not SRD) is only the apothecary's
+    const gear = size >= 2 ? GEAR.map(g => g.id).filter(id => !APOTHECARY_ONLY.includes(id)) : SMALL_GEAR;
     gear.forEach(id => add(`gear:${id}`, between(rng, 1, 2 + size * 2)));
   }
   return stock;
@@ -199,6 +202,7 @@ export function shopBuys(shop, item) {
   const entry = catalogEntry(item);
   if (!entry || !shop) return false;
   const type = SHOP_TYPES[shop.type];
+  if (entry.kind === 'gear' && APOTHECARY_ONLY.includes(entry.id)) return (type.gear || []).includes(entry.id);
   return type.kinds.includes(entry.kind) || (entry.kind === 'gear' && (type.gear || []).includes(entry.id));
 }
 

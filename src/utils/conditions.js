@@ -89,13 +89,20 @@ export const CONDITIONS = {
     id: 'petrificado', name: 'Petrificado', icon: '🗿', implies: ['incapacitado'],
     effect: 'Convertido en piedra: incapacitado y con velocidad 0, falla las salvaciones de Fuerza y Destreza, los ataques contra él tienen ventaja, resiste todo el daño y es inmune al veneno.'
   },
+  // Not a 2024 condition: what drinking Antitoxin gives (items.js, `grants` of the gear).
+  // A benefit kept with the conditions so it lasts, shows and ends like them.
+  antitoxina: {
+    id: 'antitoxina', name: 'Antitoxina', icon: '🛡️', benefit: true,
+    effect: 'Ventaja en las salvaciones contra el veneno: para no quedar envenenado o dejar de estarlo y contra el daño de veneno. Dura hasta un descanso corto.'
+  },
   agotamiento: {
     id: 'agotamiento', name: 'Agotamiento', icon: '🥱',
     effect: 'Cada nivel resta 2 a todas las tiradas de d20 (ataques, salvaciones y pruebas) y 1,5 m a la velocidad. Un descanso largo quita un nivel. Con 6 niveles el héroe se desploma.'
   }
 };
 
-export const CONDITION_IDS = Object.keys(CONDITIONS);
+/** The conditions of the rules (not the benefits kept with them, like Antitoxin). */
+export const CONDITION_IDS = Object.keys(CONDITIONS).filter(id => !CONDITIONS[id].benefit);
 export const conditionName = id => CONDITIONS[id]?.name || id;
 const lower = id => conditionName(id).toLowerCase();
 
@@ -237,12 +244,14 @@ export function attackModifiers(attacker, target, { ranged = false, targetUid = 
 const AUTO_FAIL_STR_DEX = ['paralizado', 'aturdido', 'petrificado', 'inconsciente'];
 
 /**
- * Modifiers of a saving throw.
+ * Modifiers of a saving throw. `poison`: a save against poison (see isPoisonSave),
+ * where Antitoxin gives Advantage.
  * @returns {{ autoFail: string | null, advantage: string[], disadvantage: string[], penalty: number }}
  */
-export function saveModifiers(creature, ability, { advantage: extraAdvantage = [] } = {}) {
+export function saveModifiers(creature, ability, { advantage: extraAdvantage = [], poison = false } = {}) {
   const ids = activeIds(creature);
   const advantage = [...extraAdvantage];
+  if (poison && ids.has('antitoxina')) advantage.push('antitoxina');
   const disadvantage = [];
   let autoFail = null;
   if (ability === 'fue' || ability === 'des') {
@@ -380,6 +389,46 @@ export function removeConditions(creature, predicate) {
   const removed = list.filter(c => !kept.includes(c));
   if (!removed.length) return { creature, removed };
   return { creature: { ...creature, conditions: kept }, removed };
+}
+
+/**
+ * A save against poison: one that keeps off or ends the Poisoned condition, or
+ * against poison damage. `conditions`: ids (or specs with `id`) a failure applies.
+ */
+export function isPoisonSave({ conditions = [], damageTypes = [] } = {}) {
+  return (conditions || []).some(c => (typeof c === 'string' ? c : c?.id) === 'envenenado')
+    || (damageTypes || []).some(t => /veneno/i.test(String(t || '')));
+}
+
+/** `extra` for rollSave: { poison: true } for a save against poison, or nothing. */
+export const poisonExtra = (source, extra = {}) => (isPoisonSave(source) ? { ...extra, poison: true } : extra);
+
+/**
+ * End the conditions of a `cures` list ({ ids, count?, exhaustion? }, the shape of
+ * data/spellConditions.js): those of `ids`, at most `count`, and exhaustion levels.
+ * Spells (cureWithSpell) and items (applyCuringItem) end conditions with it.
+ * @returns {{ creature, cured: string[] }}  cured: names of what it ended
+ */
+export function cureConditions(creature, cures) {
+  if (!cures || !creature) return { creature, cured: [] };
+  const cured = [];
+  let left = cures.count || Infinity;
+  const ids = cures.ids || [];
+  const { creature: next, removed } = removeConditions(creature, c => {
+    if (left <= 0 || !ids.includes(c.id)) return false;
+    left -= 1;
+    return true;
+  });
+  let out = next;
+  removed.forEach(c => cured.push(conditionName(c.id)));
+  if (cures.exhaustion && left > 0) {
+    const tired = reduceExhaustion(out, cures.exhaustion);
+    if (tired.before > tired.after) {
+      out = tired.creature;
+      cured.push(tired.after ? `un nivel de Agotamiento (queda en ${tired.after})` : 'el Agotamiento');
+    }
+  }
+  return { creature: out, cured };
 }
 
 /** Lower Exhaustion by `levels` (removed at 0). */
