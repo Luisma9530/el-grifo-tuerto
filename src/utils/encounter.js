@@ -61,7 +61,7 @@
 // (`encounter.escaped`), and when nobody else is left standing it ends as a flight.
 
 import { resolveAttack, attackOptions } from './combat';
-import { castSpell, parseDice, spellRows } from './spellcasting';
+import { castSpell, parseDice, spellRows, spellCures, cureWithSpell } from './spellcasting';
 import { drinkPotion, healingDice } from './items';
 import { setHands, describeHands, fleeDC, setLimbStatus, normalizeEquipment, limbWithArticle, limbStatusLabel, LIMB_IDS, speedInMetres } from './equipment';
 import { skillModifier } from './characterBuilder';
@@ -79,8 +79,9 @@ import {
 import {
   createBattleMap, normalizeBattleMap, removeToken, moveToken, placeNextTo, positionOf, distance, movementOptions,
   optionRange, monsterActionRange, monsterReach, attackGeometry, squaresOf, cellKey, hashSeed, inBounds, distanceField,
-  TERRAINS, SQUARE_M, squaresForSize, coverBetween, coverBonus, COVER, onEdge, pathCost
+  TERRAINS, SQUARE_M, squaresForSize, coverBetween, coverBonus, COVER, onEdge, pathCost, isFree, obstacleAt, tokenAt, footprint
 } from './battlemap';
+import { normalizeTrap, rollTrap, trapConditionSpec } from './traps';
 import { spellArea, areaCells, creaturesInArea, describeArea, zonesOn, dangerCells } from './battleAreas';
 import { SPELL_RANGES, DEFAULT_SPELL_RANGE_M, IGNORES_COVER, TOUCH_HEALS } from '../data/spellAreas';
 
@@ -167,35 +168,34 @@ const playerInitiativeBonus = character => mod(character.stats?.des)
   + ((character.feats || []).some(f => /alerta/i.test(f)) ? Number(character.proficiencyBonus) || 2 : 0);
 
 /**
- * Start an encounter.
- * @param {{monster: object, count?: number, name?: string}[]} groups  creatures (from the bestiary)
- * @param {object | object[]} party  the hero, or the heroes (each with its own `id`)
- * @param {(sides: number) => number} rollDie
- * @param {{ surprise?: object, opening?: object }} [options]
- *   surprise: who doesn't see the fight coming (see "Surprise and the opening strike" below):
- *     { side: 'enemies' | 'heroes', who?: 'all' | string[], reason?, check? }
- *     who: monster ids, enemy uids or names (side 'enemies'); hero ids or names (side 'heroes')
- *     check: { skill: 'stealth' | 'deception', heroUid } (the party hides or lies) or
- *            { skill: 'stealth' } (the enemies lie in wait): the game rolls it against
- *            the passive Perception of each creature of the other side
- *   opening: { heroUid, suggest?, needs? } the hero who started the fight with an
- *     attack: that attack is played before the initiative (see openingAction)
- *   battlefield: { terrain, seed? } the fight is played on a battle map (battlemap.js):
- *     terrain from terrainFor(); the same seed gives the same board. Without it, no map.
- * @returns the encounter state (a hero's turn, or the enemies act first:
- *          call `runEnemyTurns` right after to let them act until a hero's turn;
- *          with a pending opening strike it is that hero's move)
+ * The creatures of some groups, ready to fight (initiative: its bonus, without the d20).
+ * `existing`: the enemies already in the fight (reinforcements): the new ones get
+ * uids nobody has and their names go on with the numbers of their kind.
  */
-export function createEncounter(groups, party, rollDie, { surprise = null, opening = null, battlefield = null } = {}) {
-  const heroes = asList(party);
+function buildEnemies(groups, existing = []) {
   const enemies = [];
-  groups.forEach(({ monster, count = 1, name, trait, elite }) => {
-    for (let n = 1; n <= count; n++) {
-      const label = name || monster.name;
+  const taken = new Set(existing.map(e => e.uid));
+  const named = new Set(existing.map(e => e.name));
+  (groups || []).forEach(({ monster, count = 1, name, trait, elite }) => {
+    if (!monster) return;
+    const label = name || monster.name;
+    // Already in the fight: "Goblin 3" comes after "Goblin 1" and "Goblin 2"
+    const before = existing.filter(e => e.name === label || e.name.replace(/ \d+$/, '') === label).length;
+    const numbered = count > 1 || before > 0;
+    let n = before;
+    for (let i = 1; i <= count; i++) {
+      let index = existing.length + enemies.length + 1;
+      while (taken.has(`${monster.id}-${index}`)) index++;
+      const uid = `${monster.id}-${index}`;
+      taken.add(uid);
+      n++;
+      while (numbered && named.has(`${label} ${n}`)) n++;
+      const enemyName = numbered ? `${label} ${n}` : label;
+      named.add(enemyName);
       enemies.push({
-        uid: `${monster.id}-${enemies.length + 1}`,
+        uid,
         monsterId: monster.id,
-        name: count > 1 ? `${label} ${n}` : label,
+        name: enemyName,
         baseName: monster.name,
         trait: trait || null,
         elite: Boolean(elite),
@@ -217,10 +217,36 @@ export function createEncounter(groups, party, rollDie, { surprise = null, openi
         moraleChecked: false,
         targetUid: null, // the hero it goes for (see the enemy targets rule above)
         recharge: Object.fromEntries((monster.actions || []).filter(a => a.recharge).map(a => [a.id, true])),
-        initiative: monster.initiative ?? mod(monster.stats?.des) // + the d20, below
+        initiative: monster.initiative ?? mod(monster.stats?.des) // + the d20, by the caller
       });
     }
   });
+  return enemies;
+}
+
+/**
+ * Start an encounter.
+ * @param {{monster: object, count?: number, name?: string}[]} groups  creatures (from the bestiary)
+ * @param {object | object[]} party  the hero, or the heroes (each with its own `id`)
+ * @param {(sides: number) => number} rollDie
+ * @param {{ surprise?: object, opening?: object }} [options]
+ *   surprise: who doesn't see the fight coming (see "Surprise and the opening strike" below):
+ *     { side: 'enemies' | 'heroes', who?: 'all' | string[], reason?, check? }
+ *     who: monster ids, enemy uids or names (side 'enemies'); hero ids or names (side 'heroes')
+ *     check: { skill: 'stealth' | 'deception', heroUid } (the party hides or lies) or
+ *            { skill: 'stealth' } (the enemies lie in wait): the game rolls it against
+ *            the passive Perception of each creature of the other side
+ *   opening: { heroUid, suggest?, needs? } the hero who started the fight with an
+ *     attack: that attack is played before the initiative (see openingAction)
+ *   battlefield: { terrain, seed? } the fight is played on a battle map (battlemap.js):
+ *     terrain from terrainFor(); the same seed gives the same board. Without it, no map.
+ * @returns the encounter state (a hero's turn, or the enemies act first:
+ *          call `runEnemyTurns` right after to let them act until a hero's turn;
+ *          with a pending opening strike it is that hero's move)
+ */
+export function createEncounter(groups, party, rollDie, { surprise = null, opening = null, battlefield = null } = {}) {
+  const heroes = asList(party);
+  const enemies = buildEnemies(groups);
 
   // Surprise: who is caught off guard (after the hidden side's check, if any).
   // A surprised creature rolls its initiative with Disadvantage (2024 rules).
@@ -713,6 +739,13 @@ function walkPath(encounter, heroes, uid, path, threats, rollDie) {
       ({ encounter: next, heroes: hs } = zoneEnter(next, hs, uid, path[i], path[i + 1], rollDie));
       if (!stillMoving(next, hs, uid) || next.status !== 'active') return { encounter: next, heroes: hs, walked: i + 1 };
     }
+    // A hero or a creature steps on a hidden trap of the DM: it springs and the mover stops there
+    const trap = trapUnder(next, uid, path[i + 1]);
+    if (trap) {
+      next = { ...next, map: moveToken(next.map, uid, path[i + 1]) };
+      ({ encounter: next, heroes: hs } = springTrap(next, hs, uid, trap, rollDie));
+      return { encounter: next, heroes: hs, walked: i + 1 };
+    }
     at = i + 1;
   }
   return { encounter: { ...next, map: moveToken(next.map, uid, path[at]) }, heroes: hs, walked: at };
@@ -1151,6 +1184,8 @@ function lostTurnReason(creature) {
 
 /** Morale: a hurt creature (or one whose leader fell) may flee or surrender. */
 function moraleCheck(encounter, uid, rollDie, reason, flags = ['moraleChecked']) {
+  // A creature the human DM plays flees or gives up when the DM says so
+  if (dmControls(encounter, uid)) return encounter;
   const enemy = encounter.enemies.find(e => e.uid === uid);
   if (!enemy || enemy.status !== 'active' || !canPanic(enemy) || enemy[flags[0]]) return encounter;
   const roll = rollDie(20);
@@ -1431,7 +1466,9 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
       return { ok: false, error: `Este conjuro se lanza tocando: para curar a ${ally.name} tienes que estar a su lado. Acércate primero.` };
     }
     const ac = target ? target.ac + coverBonus(geo.cover) : 0;
-    const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid, position });
+    // A spell that ends conditions (Lesser Restoration...) cast on an ally cures the ally, not the caster
+    const curesAlly = spellCures(action.spellId) && ally && heroUid(ally) !== uid;
+    const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid, position, cureSelf: !curesAlly });
     if (!result.ok) return result;
     const { cast } = result;
     const { spell } = cast;
@@ -1450,7 +1487,7 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     const token = spell.concentration ? `conc-${spell.id}-${next.round}-${next.log.length}` : null;
     let applied = [];
     const dmgDice = cast.damage?.dice.map(value => ({ sides: cast.damage.sides, value })) || [];
-    const prefix = `${me().name} lanza ${spell.name}${target && needsTarget ? ` sobre ${target.name}` : healsAlly ? ` sobre ${ally.name}` : ''}`;
+    const prefix = `${me().name} lanza ${spell.name}${target && needsTarget ? ` sobre ${target.name}` : healsAlly || curesAlly ? ` sobre ${ally.name}` : ''}`;
 
     if (spell.kind === 'attack') {
       const { raw, total, isNat20, isNat1 } = cast.attack;
@@ -1509,6 +1546,15 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
       ({ encounter: next, heroes: hs, applied } = applySpecs(next, hs, uid, effects.self, { sourceUid: null, actorUid: uid, concentration: token, rollDie }));
     }
     if (cast.cured?.length) next = pushLog(next, 'conditionEnd', `${me().name} se libra de: ${cast.cured.join(', ')}.`, { change: 'end' });
+    if (curesAlly) {
+      const { creature, cured } = cureWithSpell(heroOf(hs, heroUid(ally)), spell.id);
+      if (cured.length) {
+        ({ encounter: next, heroes: hs } = putCreature(next, hs, heroUid(ally), creature));
+        next = pushLog(next, 'conditionEnd', `${ally.name} se libra de: ${cured.join(', ')}.`, { change: 'end' });
+      } else {
+        next = pushLog(next, 'info', `${ally.name} no tiene nada que ${spell.name} pueda curar.`);
+      }
+    }
     if (token && applied.length) next = setConcentration(next, uid, { spellId: spell.id, name: spell.name, token });
   } else if (action.type === 'potion') {
     if (ally && heroUid(ally) !== uid) {
@@ -2221,18 +2267,33 @@ function enemyTurn(encounter, heroes, uid, rollDie) {
   let next = encounter;
   let hs = heroes;
   ({ encounter: next, heroes: hs } = beginTurn(next, hs, uid, rollDie));
-  let enemy = next.enemies.find(e => e.uid === uid);
+  const enemy = next.enemies.find(e => e.uid === uid);
   if (enemy.status !== 'active') return { encounter: next, heroes: hs };
+  return enemyPlays(rechargeRolls(next, uid, rollDie), hs, uid, rollDie);
+}
 
-  // Recharge rolls at the start of its turn
+/** Recharge rolls at the start of a creature's turn. */
+function rechargeRolls(encounter, uid, rollDie) {
+  const enemy = encounter.enemies.find(e => e.uid === uid);
   const recharge = { ...enemy.recharge };
-  enemy.actions.filter(a => a.recharge && !recharge[a.id]).forEach(a => {
-    if (a.recharge.includes(rollDie(6))) recharge[a.id] = true;
+  let changed = false;
+  (enemy.actions || []).filter(a => a.recharge && !recharge[a.id]).forEach(a => {
+    if (a.recharge.includes(rollDie(6))) { recharge[a.id] = true; changed = true; }
   });
+  return changed ? updateEnemy(encounter, uid, { recharge }) : encounter;
+}
+
+/** The rest of an enemy's turn, once it has begun: what the AI does, then the end hooks. */
+function enemyPlays(encounter, heroes, uid, rollDie) {
+  let next = encounter;
+  let hs = heroes;
+  let enemy = next.enemies.find(e => e.uid === uid);
+  const recharge = { ...enemy.recharge };
 
   const lost = lostTurnReason(enemy);
   const holdsBack = enemyHoldsBack(enemy);
-  const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape' && (isHeroUid(hs, c.sourceUid) || c.sourceUid === PLAYER));
+  // Held by a hero or by a trap (no source): it spends its action breaking free
+  const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape' && (!c.sourceUid || isHeroUid(hs, c.sourceUid) || c.sourceUid === PLAYER));
   if (enemy.skipTurns > 0) {
     // Encounters saved before conditions existed
     next = updateEnemy(next, uid, { skipTurns: enemy.skipTurns - 1 });
@@ -2335,7 +2396,12 @@ function runTurns(encounter, heroes, rollDie) {
       }
     } else {
       const enemy = next.enemies.find(e => e.uid === slot?.uid);
-      if (enemy?.status === 'active') ({ encounter: next, heroes: hs } = enemyTurn(next, hs, enemy.uid, rollDie));
+      if (enemy?.status === 'active' && dmControls(next, enemy.uid)) {
+        // The human DM plays this creature: the turn waits for them (see dmEnemyAction)
+        let waiting;
+        ({ encounter: next, heroes: hs, waiting } = beginDmEnemyTurn(next, hs, enemy.uid, rollDie));
+        if (waiting) break;
+      } else if (enemy?.status === 'active') ({ encounter: next, heroes: hs } = enemyTurn(next, hs, enemy.uid, rollDie));
     }
     next = checkEnd(next, hs);
     if (next.status !== 'active') break;
@@ -2384,4 +2450,451 @@ export function describeEncounterResult(encounter, party) {
   const surprise = describeSurprise(encounter, heroes);
   if (surprise) parts.push(surprise);
   return parts.join(' ');
+}
+
+// ---------------------------------------------------------------------------
+// The fight of a human DM (phase 3 of the human DM, see dmCombat.js)
+// ---------------------------------------------------------------------------
+//
+//   encounter.dmControlled: [enemyUid]   creatures the DM plays (the rest: the AI, as always)
+//   encounter.traps: [{ id, x, y, trap, sprung }]   traps the DM hid on squares (trap: see traps.js)
+//
+// A creature the DM plays stops the turns when its turn comes (runTurns): its turn
+// begins as any other (durations, standing up, its Reaction, recharge rolls; a
+// creature that can't act loses it) and waits with `encounter.move` (its movement)
+// and `actionUsed` until the DM moves it, uses one of its actions or ends the turn
+// (dmEnemyAction). Any creature that steps on a hidden trap springs it, heroes and
+// enemies alike (the AI doesn't know where they are, a creature of the DM walks
+// where the DM moves it): it stops there and suffers it (its save, damage, condition).
+
+/** The DM plays this creature. */
+export const dmControls = (encounter, uid) => (encounter?.dmControlled || []).includes(uid);
+
+/** The creature the DM plays whose turn it is now (its uid), or null. */
+export function dmTurnUid(encounter) {
+  if (encounter?.status !== 'active' || openingPending(encounter)) return null;
+  const slot = encounter.order[encounter.turn];
+  if (slot?.kind !== 'enemy' || !dmControls(encounter, slot.uid)) return null;
+  const enemy = encounter.enemies.find(e => e.uid === slot.uid);
+  return enemy?.status === 'active' && encounter.move?.uid === slot.uid && encounter.move.key === turnKey(encounter) ? slot.uid : null;
+}
+
+/** Begin the turn of a creature the DM plays: `waiting` when the DM has to play it now. */
+function beginDmEnemyTurn(encounter, heroes, uid, rollDie) {
+  if (encounter.move?.uid === uid && encounter.move.key === turnKey(encounter)) return { encounter, heroes, waiting: true };
+  const wasProne = hasCondition(encounter.enemies.find(e => e.uid === uid), 'derribado');
+  let { encounter: next, heroes: hs } = beginTurn(encounter, heroes, uid, rollDie);
+  let enemy = next.enemies.find(e => e.uid === uid);
+  if (enemy.status !== 'active') return { encounter: next, heroes: hs, waiting: false };
+  next = rechargeRolls(next, uid, rollDie);
+  enemy = next.enemies.find(e => e.uid === uid);
+  const lost = enemy.skipTurns > 0 ? 'fuera de juego' : lostTurnReason(enemy);
+  if (lost) {
+    if (enemy.skipTurns > 0) next = updateEnemy(next, uid, { skipTurns: enemy.skipTurns - 1 });
+    next = pushLog(next, 'info', `${enemy.name} está ${lost} y no puede actuar.`);
+    ({ encounter: next, heroes: hs } = finishTurn(next, hs, uid, rollDie));
+    return { encounter: next, heroes: hs, waiting: false };
+  }
+  const speed = enemySpeedSquares(enemy);
+  const left = hasCondition(enemy, 'derribado') ? 0 : wasProne ? Math.floor(speed / 2) : speed;
+  next = {
+    ...next,
+    actionUsed: false,
+    bonusUsed: false,
+    move: { uid, key: turnKey(next), left, speed, dashed: false, disengaged: false }
+  };
+  next = pushLog(next, 'info', `🎭 Turno de ${enemy.name}: lo juega el DM.`, { uid });
+  return { encounter: next, heroes: hs, waiting: true };
+}
+
+/** The actions a creature may use against heroes (its attacks and abilities with a save; ready recharges only). */
+const dmActionsOf = enemy => (enemy?.actions || []).filter(a => ['melee', 'ranged', 'save'].includes(a.kind));
+
+/**
+ * What the creature the DM plays can do now (for the DM's combat view), or null.
+ * @returns {null | { uid, left, cells: { x, y, steps, provokes }[], actionUsed, dashed, disengaged,
+ *   actions: { id, name, kind, ready, multi? }[], inReach: { [heroUid]: string[] } }}
+ *   actions: 'multi' is its Multiattack; inReach: the action ids that reach each hero from where it stands
+ */
+export function dmEnemyChoices(encounter, party) {
+  const uid = dmTurnUid(encounter);
+  if (!uid) return null;
+  const heroes = asList(party);
+  const enemy = encounter.enemies.find(e => e.uid === uid);
+  const move = encounter.move;
+  const canAct = canActIn(encounter, heroes);
+  const left = speedZeroReason(enemy) ? 0 : move.left;
+  const threats = move.disengaged ? [] : heroThreats(encounter, heroes, uid);
+  const cells = encounter.map
+    ? [...movementOptions(encounter.map, uid, { steps: left, threats, canPass: u => !canAct(u) }).values()]
+      .filter(o => o.steps > 0)
+      .map(o => ({ x: o.cell.x, y: o.cell.y, steps: o.steps, provokes: o.provokes }))
+    : [];
+  const list = dmActionsOf(enemy).map(a => ({ id: a.id, name: a.name, kind: a.kind, ready: !a.recharge || Boolean(enemy.recharge?.[a.id]) }));
+  const multi = (enemy.multiattack || []).filter(id => list.some(a => a.id === id));
+  const actions = multi.length > 1 ? [{ id: 'multi', name: `Ataque múltiple (${multi.map(id => list.find(a => a.id === id).name).join(', ')})`, kind: 'multi', ready: true }, ...list] : list;
+  const inReach = {};
+  targetsFor(heroes, enemy, encounter).forEach(h => {
+    const ids = dmActionsOf(enemy).filter(a => !encounter.map || attackGeometry(encounter.map, uid, h, monsterActionRange(enemy, a), canAct).ok).map(a => a.id);
+    if (multi.length > 1 && multi.some(id => ids.includes(id))) ids.unshift('multi');
+    inReach[h] = ids;
+  });
+  const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape');
+  return {
+    uid, left, cells, actionUsed: Boolean(encounter.actionUsed), dashed: Boolean(move.dashed), disengaged: Boolean(move.disengaged), actions, inReach,
+    held: held ? { id: held.id, dc: held.duration.dc } : null
+  };
+}
+
+/**
+ * The order changed under the turn in progress (a creature came in or went out
+ * before it): the turn keeps its movement and its start hooks under its new place.
+ */
+function keepTurn(before, after) {
+  const was = turnKey(before);
+  const now = turnKey(after);
+  if (was === now) return after;
+  return {
+    ...after,
+    ...(after.move?.key === was ? { move: { ...after.move, key: now } } : {}),
+    ...(after.turnStarted === was ? { turnStarted: now } : {})
+  };
+}
+
+/** The current DM turn's creature is gone (it fell, fled...) or the DM ended it: the next turns go on. */
+function passDmTurn(encounter, heroes, uid, rollDie, { finish = true } = {}) {
+  let next = encounter;
+  let hs = heroes;
+  const enemy = next.enemies.find(e => e.uid === uid);
+  if (finish && enemy?.status === 'active') ({ encounter: next, heroes: hs } = finishTurn(next, hs, uid, rollDie));
+  next = checkEnd(next, hs);
+  if (next.status !== 'active') return { encounter: next, heroes: hs };
+  return runTurns(advanceTurn({ ...next, move: null, actionUsed: false, bonusUsed: false }), hs, rollDie);
+}
+
+/**
+ * The DM plays the creature whose turn it is.
+ * @param action  { type: 'move', to } | { type: 'dash' } | { type: 'disengage' } | { type: 'escape' }
+ *              | { type: 'attack', actionId: id | 'multi', targetUid } | { type: 'endTurn' }
+ *   move: free (its speed; difficult terrain counts twice; leaving a hero's reach provokes)
+ *   dash / disengage / escape (break free of a grapple or a trap) / attack: its action of the turn (one per turn)
+ * @returns {{ ok: false, error } | { ok: true, encounter, heroes, character }}
+ */
+export function dmEnemyAction(encounter, party, action, rollDie) {
+  const uid = dmTurnUid(encounter);
+  if (!uid) return { ok: false, error: 'Ahora no es el turno de una criatura que lleves tú.' };
+  const heroes = asList(party);
+  const done = (enc, hs) => ({ ok: true, encounter: enc, ...out(party, hs, currentHeroUid(enc)) });
+  let next = encounter;
+  let hs = heroes;
+  const me = () => next.enemies.find(e => e.uid === uid);
+  const enemy = me();
+  const move = next.move;
+
+  if (action?.type === 'endTurn') {
+    if (!next.actionUsed) next = pushLog(next, 'info', `${enemy.name} termina su turno sin hacer nada más.`, { uid });
+    ({ encounter: next, heroes: hs } = passDmTurn(next, hs, uid, rollDie));
+    return done(next, hs);
+  }
+
+  if (action?.type === 'move') {
+    if (!next.map) return { ok: false, error: 'Este combate no tiene tablero.' };
+    const stuck = speedZeroReason(enemy);
+    if (stuck) return { ok: false, error: `${enemy.name} no puede moverse: está ${stuck.toLowerCase()}.` };
+    const to = action.to;
+    if (!to || !inBounds(next.map, to)) return { ok: false, error: 'Esa casilla no está en el tablero.' };
+    const canAct = canActIn(next, hs);
+    const threats = move.disengaged ? [] : heroThreats(next, hs, uid);
+    const option = movementOptions(next.map, uid, { steps: move.left, threats, canPass: u => !canAct(u) }).get(cellKey(to));
+    if (!option || option.steps === 0) {
+      return { ok: false, error: move.left ? `No llega a esa casilla: le quedan ${metres(move.left)} de movimiento.` : 'Ya no le queda movimiento este turno.' };
+    }
+    let walked;
+    ({ encounter: next, heroes: hs, walked } = walkPath(next, hs, uid, option.path, threats, rollDie));
+    const spent = pathCost(encounter.map, option.path.slice(0, walked + 1));
+    if (next.move) next = { ...next, move: { ...next.move, left: Math.max(0, next.move.left - spent) } };
+    if (walked && me()?.status === 'active') next = pushLog(next, 'move', `${enemy.name} se mueve ${metres(walked)}${walked < option.path.length - 1 ? ' y no puede seguir' : ''}.`, { uid });
+  } else if (action?.type === 'dash' || action?.type === 'disengage') {
+    if (next.actionUsed) return { ok: false, error: `${enemy.name} ya ha usado su acción este turno.` };
+    if (action.type === 'dash') {
+      const extra = enemySpeedSquares(enemy);
+      next = pushLog({ ...next, actionUsed: true, move: { ...move, left: move.left + extra, dashed: true } }, 'info', `${enemy.name} corre: gana ${metres(extra)} más de movimiento.`, { uid });
+    } else {
+      next = pushLog({ ...next, actionUsed: true, move: { ...move, disengaged: true } }, 'info', `${enemy.name} se retira con cuidado: este turno no provoca ataques de oportunidad.`, { uid });
+    }
+  } else if (action?.type === 'escape') {
+    if (next.actionUsed) return { ok: false, error: `${enemy.name} ya ha usado su acción este turno.` };
+    const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape');
+    if (!held) return { ok: false, error: `${enemy.name} no está atrapado.` };
+    ({ encounter: next, heroes: hs } = enemyEscape(next, hs, enemy, held, rollDie));
+    next = { ...next, actionUsed: true };
+  } else if (action?.type === 'attack') {
+    if (next.actionUsed) return { ok: false, error: `${enemy.name} ya ha usado su acción este turno.` };
+    const target = heroOf(hs, action.targetUid);
+    if (!target || isDown(target) || escapedFrom(next).includes(action.targetUid)) return { ok: false, error: 'Elige un héroe en pie como objetivo.' };
+    if (charmedByHero(enemy, action.targetUid)) return { ok: false, error: `${enemy.name} está encantado por ${target.name} y no puede atacarle.` };
+    const usable = dmActionsOf(enemy);
+    const list = action.actionId === 'multi'
+      ? (enemy.multiattack || []).map(id => usable.find(a => a.id === id)).filter(Boolean)
+      : usable.filter(a => a.id === action.actionId);
+    if (!list.length) return { ok: false, error: 'Esa criatura no tiene esa acción.' };
+    const notReady = list.find(a => a.recharge && !enemy.recharge?.[a.id]);
+    if (notReady) return { ok: false, error: `${notReady.name} aún no se ha recargado.` };
+    const canAct = canActIn(next, hs);
+    const geoOf = act => (next.map ? attackGeometry(next.map, uid, action.targetUid, monsterActionRange(me(), act), canAct) : { ok: true });
+    const first = geoOf(list[0]);
+    if (!first.ok) return { ok: false, error: first.error || `${target.name} está fuera de su alcance.` };
+    const recharge = { ...enemy.recharge };
+    for (const act of list) {
+      const geo = geoOf(act);
+      if (isDown(heroOf(hs, action.targetUid))) break;
+      if (!geo.ok) {
+        next = pushLog(next, 'info', `${enemy.name} no llega a ${target.name} con ${act.name.toLowerCase()}.`, { uid });
+        continue;
+      }
+      const position = next.map ? geo : null;
+      const result = act.kind === 'save'
+        ? enemySaveAction(next, me(), act, hs, action.targetUid, rollDie, position)
+        : enemyAttack(next, me(), act, hs, action.targetUid, rollDie, position);
+      next = result.encounter;
+      hs = result.heroes;
+      if (act.recharge) recharge[act.id] = false;
+      if (hs.every(isDown)) break;
+    }
+    next = updateEnemy({ ...next, actionUsed: true }, uid, { recharge, targetUid: action.targetUid });
+  } else {
+    return { ok: false, error: 'Acción no válida.' };
+  }
+
+  next = checkEnd(next, hs);
+  if (next.status !== 'active') return done(next, hs);
+  // It fell or ran (an opportunity attack, a zone): its turn is over
+  if (me()?.status !== 'active') {
+    ({ encounter: next, heroes: hs } = passDmTurn(next, hs, uid, rollDie, { finish: false }));
+  }
+  return done(next, hs);
+}
+
+/**
+ * The DM takes a creature (`byDm`) or gives it back to the AI. Given back on its
+ * own turn: the AI plays that turn if the DM did nothing with it yet; otherwise
+ * the turn ends and the AI plays it from its next one.
+ * @returns {{ ok: true, encounter, heroes, character } | { ok: false, error }}
+ */
+export function setDmControl(encounter, party, uid, byDm, rollDie) {
+  const heroes = asList(party);
+  const enemy = encounter?.enemies?.find(e => e.uid === uid);
+  if (!enemy || enemy.status !== 'active') return { ok: false, error: 'Esa criatura ya no está en el combate.' };
+  const list = (encounter.dmControlled || []).filter(u => u !== uid);
+  let next = { ...encounter, dmControlled: byDm ? [...list, uid] : list };
+  let hs = heroes;
+  if (!byDm && dmTurnUid(encounter) === uid) {
+    const move = encounter.move;
+    const untouched = !encounter.actionUsed && move.left === move.speed && !move.dashed && !move.disengaged;
+    if (untouched) {
+      next = pushLog({ ...next, move: null }, 'info', `${enemy.name} vuelve a actuar por su cuenta.`, { uid });
+      ({ encounter: next, heroes: hs } = enemyPlays(next, hs, uid, rollDie));
+      next = checkEnd(next, hs);
+      if (next.status === 'active') ({ encounter: next, heroes: hs } = runTurns(advanceTurn({ ...next, actionUsed: false, bonusUsed: false }), hs, rollDie));
+    } else {
+      ({ encounter: next, heroes: hs } = passDmTurn(next, hs, uid, rollDie));
+    }
+  }
+  return { ok: true, encounter: next, ...out(party, hs, currentHeroUid(next)) };
+}
+
+/**
+ * Reinforcements: new creatures join the fight in the middle of it (their
+ * initiative rolled now; they act when their place in the order comes). On the
+ * board they stand where the DM says (`placements`, { [index]: { x, y } } by
+ * order of arrival) or, if that square is not free, at the enemies' side.
+ * @returns {{ ok: true, encounter, added: object[] } | { ok: false, error }}
+ */
+export function addReinforcements(encounter, groups, rollDie, { placements = {} } = {}) {
+  if (!encounter || encounter.status !== 'active') return { ok: false, error: 'No hay un combate en marcha.' };
+  const fresh = buildEnemies(groups, encounter.enemies);
+  if (!fresh.length) return { ok: false, error: 'Elige al menos una criatura.' };
+  fresh.forEach(e => { e.initiative += rollDie(20); });
+  let order = [...encounter.order];
+  let turn = encounter.turn;
+  fresh.forEach(e => {
+    let at = order.findIndex(o => o.initiative < e.initiative);
+    if (at < 0) at = order.length;
+    order = [...order.slice(0, at), { kind: 'enemy', uid: e.uid, initiative: e.initiative }, ...order.slice(at)];
+    if (at <= turn) turn++;
+  });
+  let next = keepTurn(encounter, { ...encounter, enemies: [...encounter.enemies, ...fresh], order, turn });
+  if (next.map) {
+    let map = next.map;
+    fresh.forEach((e, i) => {
+      const cell = placements[i];
+      const n = squaresForSize(e.size);
+      const spot = cell && Number.isInteger(cell.x) && Number.isInteger(cell.y) ? (n > 1 ? { x: cell.x, y: cell.y, size: n } : { x: cell.x, y: cell.y }) : null;
+      if (spot && isFree(map, spot) && !(next.traps || []).some(t => !t.sprung && footprint(spot).some(f => f.x === t.x && f.y === t.y))) {
+        map = { ...map, tokens: { ...map.tokens, [e.uid]: { x: spot.x, y: spot.y, side: 'enemy', ...(n > 1 ? { size: n } : {}) } } };
+      }
+    });
+    const heroUids = Object.keys(map.tokens).filter(u => map.tokens[u].side === 'hero');
+    const enemyUids = [...Object.keys(map.tokens).filter(u => map.tokens[u].side === 'enemy'), ...fresh.map(e => e.uid).filter(u => !map.tokens[u])];
+    next = { ...next, map: normalizeBattleMap(map, { heroUids, enemyUids, sizes: sizesOf(next.enemies) }) || map };
+  }
+  next = pushLog(next, 'surprise', `⚔️ ¡Llegan refuerzos! ${fresh.map(e => `${e.name} (iniciativa ${e.initiative})`).join(', ')}.`);
+  return { ok: true, encounter: next, added: fresh };
+}
+
+/**
+ * The DM takes a creature out of the fight (a mistake, or the story says it goes):
+ * it gives no XP. On its own turn, the turns go on.
+ * @returns {{ ok: true, encounter, heroes, character } | { ok: false, error }}
+ */
+export function removeEnemy(encounter, party, uid, rollDie) {
+  const heroes = asList(party);
+  const enemy = encounter?.enemies?.find(e => e.uid === uid);
+  if (!enemy) return { ok: false, error: 'Esa criatura no está en el combate.' };
+  const index = encounter.order.findIndex(o => o.kind === 'enemy' && o.uid === uid);
+  const itsTurn = index === encounter.turn && encounter.status === 'active';
+  const order = encounter.order.filter((_, i) => i !== index);
+  let turn = index >= 0 && index < encounter.turn ? encounter.turn - 1 : encounter.turn;
+  let round = encounter.round;
+  if (turn >= order.length) { turn = 0; round++; }
+  let next = {
+    ...encounter,
+    enemies: encounter.enemies.filter(e => e.uid !== uid),
+    order,
+    turn,
+    round,
+    dmControlled: (encounter.dmControlled || []).filter(u => u !== uid),
+    map: encounter.map ? removeToken(encounter.map, uid) : encounter.map,
+    zones: (encounter.zones || []).filter(z => z.casterUid !== uid)
+  };
+  let hs = heroes;
+  if (!itsTurn) next = keepTurn(encounter, next);
+  next = pushLog(next, 'info', `🎭 El DM retira a ${enemy.name} del combate.`);
+  ({ encounter: next, heroes: hs } = cleanupSources(next, hs));
+  next = checkEnd(next, hs);
+  if (next.status === 'active' && itsTurn) ({ encounter: next, heroes: hs } = runTurns({ ...next, move: null, actionUsed: false, bonusUsed: false }, hs, rollDie));
+  return { ok: true, encounter: next, ...out(party, hs, currentHeroUid(next)) };
+}
+
+/**
+ * The DM changes a creature's hit points by hand (+ heals up to its maximum,
+ * − hurts: at 0 it falls, with the usual morale checks).
+ */
+export function adjustEnemyHp(encounter, party, uid, amount, rollDie) {
+  const heroes = asList(party);
+  const enemy = encounter?.enemies?.find(e => e.uid === uid && e.status === 'active');
+  const n = Math.round(Number(amount) || 0);
+  if (!enemy) return { ok: false, error: 'Esa criatura ya no está en el combate.' };
+  if (!n) return { ok: false, error: 'Escribe cuántos PG.' };
+  let next = encounter;
+  let hs = heroes;
+  if (n > 0) {
+    const hp = Math.min(enemy.maxHp, enemy.hp + n);
+    next = pushLog(updateEnemy(next, uid, { hp }), 'enemyHeal', `🎭 ${enemy.name} recupera ${hp - enemy.hp} PG.`, { uid });
+  } else {
+    next = pushLog(next, 'hit', `🎭 ${enemy.name} sufre ${Math.min(enemy.hp, -n)} de daño.`, { uid });
+    ({ encounter: next, heroes: hs } = damageEnemy(next, hs, uid, -n, rollDie));
+  }
+  next = checkEnd(next, hs);
+  if (next.status === 'active' && dmTurnUid(encounter) === uid && next.enemies.find(e => e.uid === uid)?.status !== 'active') {
+    ({ encounter: next, heroes: hs } = passDmTurn(next, hs, uid, rollDie, { finish: false }));
+  }
+  return { ok: true, encounter: next, ...out(party, hs, currentHeroUid(next)) };
+}
+
+/**
+ * The DM ends the fight: 'victory' (the creatures still standing give up and
+ * leave: their XP counts) or 'fled' (the party withdraws: only the XP of the
+ * creatures already overcome).
+ */
+export function endFightByDm(encounter, outcome) {
+  if (!encounter || encounter.status !== 'active') return { ok: false, error: 'El combate ya ha terminado.' };
+  if (outcome === 'victory') {
+    const routed = activeEnemies(encounter).map(e => e.name);
+    let next = { ...encounter, enemies: encounter.enemies.map(e => (e.status === 'active' ? { ...e, status: 'fled' } : e)), move: null };
+    const xp = overcomeXp(next);
+    next = pushLog({ ...next, status: 'victory', xp }, 'end', `🎭 El DM da el combate por terminado: ¡victoria!${routed.length ? ` ${routed.join(', ')} ${routed.length > 1 ? 'se retiran' : 'se retira'}.` : ''} +${xp} PX.`);
+    return { ok: true, encounter: next };
+  }
+  const xp = overcomeXp(encounter, false);
+  return { ok: true, encounter: pushLog({ ...encounter, status: 'fled', xp, move: null }, 'end', `🎭 El DM da el combate por terminado: el grupo se retira.${xp ? ` +${xp} PX por los enemigos abatidos.` : ''}`) };
+}
+
+// ---- Hidden traps on the board
+
+/** The hidden (not sprung) trap on a square, or null. */
+export const hiddenTrapOn = (encounter, cell) => (cell ? (encounter?.traps || []).find(t => !t.sprung && t.x === cell.x && t.y === cell.y) || null : null);
+
+/** The hidden trap under any square a creature would fill standing on `cell` (big creatures fill several). */
+function trapUnder(encounter, uid, cell) {
+  if (!cell || !(encounter.traps || []).some(t => !t.sprung)) return null;
+  const size = positionOf(encounter.map, uid)?.size;
+  for (const c of footprint(size ? { ...cell, size } : cell)) {
+    const trap = hiddenTrapOn(encounter, c);
+    if (trap) return trap;
+  }
+  return null;
+}
+
+/**
+ * The DM hides a trap on a free square (no obstacle, no creature, no other trap).
+ * @returns {{ ok: true, encounter, trap } | { ok: false, error }}
+ */
+export function placeTrap(encounter, cell, trapData) {
+  const trap = normalizeTrap(trapData);
+  if (!encounter?.map) return { ok: false, error: 'Este combate no tiene tablero.' };
+  if (!trap) return { ok: false, error: 'Elige una trampa.' };
+  if (!cell || !inBounds(encounter.map, cell)) return { ok: false, error: 'Esa casilla no está en el tablero.' };
+  if (obstacleAt(encounter.map, cell)) return { ok: false, error: 'Ahí hay un obstáculo.' };
+  if (tokenAt(encounter.map, cell)) return { ok: false, error: 'Ahí hay una criatura.' };
+  if ((encounter.traps || []).some(t => t.x === cell.x && t.y === cell.y)) return { ok: false, error: 'Ahí ya hay una trampa.' };
+  const placed = { id: `trap_${cell.x}_${cell.y}_${(encounter.traps || []).length}`, x: cell.x, y: cell.y, trap, sprung: false };
+  return { ok: true, trap: placed, encounter: { ...encounter, traps: [...(encounter.traps || []), placed] } };
+}
+
+export const removeTrap = (encounter, trapId) => ({ ...encounter, traps: (encounter.traps || []).filter(t => t.id !== trapId) });
+
+/** A trap (or event) hits a creature of the fight (a hero or an enemy): its save, the damage, the condition. */
+function trapHits(encounter, heroes, uid, trap, rollDie, intro) {
+  const isHero = isHeroUid(heroes, uid);
+  const creature = creatureOf(encounter, heroes, uid);
+  if (!creature || (!isHero && creature.status !== 'active')) return { encounter, heroes };
+  const t = normalizeTrap(trap);
+  const result = rollTrap(creature, t, t.save ? saveBonusOf(heroes, creature, uid, t.save) : 0, rollDie);
+  const hit = result.amount > 0 || result.conditionApplies;
+  let next = pushLog(encounter, hit ? 'trap' : 'miss', `${intro}${creature.name}: ${result.text}.`,
+    isHero ? { target: uid, playerDamage: result.amount } : { uid });
+  let hs = heroes;
+  const standing = () => (isHero ? !isDown(heroOf(hs, uid)) : next.enemies.find(e => e.uid === uid)?.status === 'active');
+  ({ encounter: next, heroes: hs } = (isHero ? damageHero : damageEnemy)(next, hs, uid, result.amount, rollDie));
+  const spec = result.conditionApplies ? trapConditionSpec(t) : null;
+  if (spec && standing()) ({ encounter: next, heroes: hs } = applySpecs(next, hs, uid, [spec], { rollDie }));
+  return { encounter: next, heroes: hs };
+}
+
+/** A creature steps on a hidden trap: it springs (and stays in sight, spent). */
+function springTrap(encounter, heroes, uid, placed, rollDie) {
+  const next = { ...encounter, traps: (encounter.traps || []).map(t => (t.id === placed.id ? { ...t, sprung: true } : t)) };
+  const who = creatureOf(encounter, heroes, uid)?.name || 'Alguien';
+  return trapHits(next, heroes, uid, placed.trap, rollDie, `⚙️ ¡Trampa! ${who} pisa ${placed.trap.name.toLowerCase()}. `);
+}
+
+/**
+ * The DM springs a trap or an event on heroes of the fight (each with their save).
+ * @returns {{ ok: true, encounter, heroes, character } | { ok: false, error }}
+ */
+export function trapOnHeroes(encounter, party, trapData, uids, rollDie) {
+  const trap = normalizeTrap(trapData);
+  if (!trap) return { ok: false, error: 'Elige una trampa o un evento.' };
+  if (!encounter || encounter.status !== 'active') return { ok: false, error: 'No hay un combate en marcha.' };
+  const heroes = asList(party);
+  const targets = (uids || []).filter(u => isHeroUid(heroes, u) && !escapedFrom(encounter).includes(u));
+  if (!targets.length) return { ok: false, error: 'Elige a quién le pasa.' };
+  let next = pushLog(encounter, 'trap', `⚙️ ${trap.name}${trap.text ? `: ${trap.text}` : ''}`);
+  let hs = heroes;
+  for (const uid of targets) {
+    ({ encounter: next, heroes: hs } = trapHits(next, hs, uid, trap, rollDie, ''));
+  }
+  next = checkEnd(next, hs);
+  return { ok: true, encounter: next, ...out(party, hs, currentHeroUid(next)) };
 }

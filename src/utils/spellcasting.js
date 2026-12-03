@@ -322,6 +322,37 @@ export function damageSpells(character) {
   return spellRows(character).filter(s => s.entry?.prepared && ['attack', 'save', 'auto'].includes(s.kind) && s.damage);
 }
 
+/** The spell ends conditions (Lesser Restoration, Heal...; data/spellConditions.js `cures`). */
+export const spellCures = spellId => Boolean(spellConditions(spellId)?.cures);
+
+/**
+ * The conditions a spell like Lesser Restoration ends on a creature (the caster
+ * or an ally it touches): those of its list, at most `count`, and exhaustion levels.
+ * Trap conditions are plain conditions, so they end the same way.
+ * @returns {{ creature, cured: string[] }}  cured: names of what it ended
+ */
+export function cureWithSpell(creature, spellId) {
+  const cures = spellConditions(spellId)?.cures;
+  if (!cures || !creature) return { creature, cured: [] };
+  const cured = [];
+  let left = cures.count || Infinity;
+  const { creature: next, removed } = removeConditions(creature, c => {
+    if (left <= 0 || !cures.ids.includes(c.id)) return false;
+    left -= 1;
+    return true;
+  });
+  let out = next;
+  removed.forEach(c => cured.push(conditionName(c.id)));
+  if (cures.exhaustion && left > 0) {
+    const tired = reduceExhaustion(out, cures.exhaustion);
+    if (tired.before > tired.after) {
+      out = tired.creature;
+      cured.push(tired.after ? `un nivel de Agotamiento (queda en ${tired.after})` : 'el Agotamiento');
+    }
+  }
+  return { creature: out, cured };
+}
+
 /**
  * Cast a spell the character knows.
  * @param {(sides: number) => number} rollDie
@@ -332,7 +363,8 @@ export function damageSpells(character) {
  *           heal: {dice, sides, bonus, total, applied} | null,
  *           cured: string[] (condition names removed from the caster) }
  *   Healing spells heal the caster; spells that cure conditions (Lesser Restoration...)
- *   cure the caster too. A natural 20 on a spell attack doubles the damage dice.
+ *   cure the caster too, unless `options.cureSelf` is false (cast on an ally: cureWithSpell).
+ *   A natural 20 on a spell attack doubles the damage dice.
  *   `options.target` / `options.targetUid`: the creature attacked, so its conditions
  *   give advantage or disadvantage (the caster's own conditions always count).
  *   `options.position`: on a battle map, { adjacent, advantage, disadvantage } (see battlemap.js).
@@ -340,7 +372,7 @@ export function damageSpells(character) {
  *   damage and healing gain one die per level above (a simplification of each spell's
  *   own "at higher levels" rule). Cantrips gain dice with character level.
  */
-export function castSpell(character, spellId, rollDie, { target = null, targetUid = null, position = null } = {}) {
+export function castSpell(character, spellId, rollDie, { target = null, targetUid = null, position = null, cureSelf = true } = {}) {
   const casting = character.spellcasting;
   const entry = casting?.known.find(k => k.id === spellId);
   const spell = getSpell(spellId);
@@ -398,27 +430,10 @@ export function castSpell(character, spellId, rollDie, { target = null, targetUi
     heal = { ...rolled, bonus: rolled.bonus + (spell.addMod ? numbers.modifier : 0), total, applied: hp - character.hp };
   }
 
-  // Spells that end conditions (on the caster: the hero is alone)
-  const cures = spellConditions(spellId)?.cures;
+  // Spells that end conditions: on the caster, unless it is cast on an ally (`cureSelf: false`, see cureWithSpell)
   let next = { ...character, hp, spellcasting: nextCasting };
-  const cured = [];
-  if (cures) {
-    let left = cures.count || Infinity;
-    const { creature, removed } = removeConditions(next, c => {
-      if (left <= 0 || !cures.ids.includes(c.id)) return false;
-      left -= 1;
-      return true;
-    });
-    next = creature;
-    removed.forEach(c => cured.push(conditionName(c.id)));
-    if (cures.exhaustion && left > 0) {
-      const tired = reduceExhaustion(next, cures.exhaustion);
-      if (tired.before > tired.after) {
-        next = tired.creature;
-        cured.push(tired.after ? `un nivel de Agotamiento (queda en ${tired.after})` : 'el Agotamiento');
-      }
-    }
-  }
+  let cured = [];
+  if (cureSelf) ({ creature: next, cured } = cureWithSpell(next, spellId));
 
   return {
     ok: true,

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FlaskConical, Footprints, Shield, Skull, Swords, Wand2, Heart, Flag, Hand, Unlock, Brain, Zap, Wind, Undo2 } from 'lucide-react';
 import { attackOptions, damageLabel, rageBonus } from '../../utils/combat';
-import { spellRows, spellSummary } from '../../utils/spellcasting';
+import { spellRows, spellSummary, spellCures } from '../../utils/spellcasting';
 import { formatModifier } from '../../utils/characterBuilder';
 import { activeEnemies, isPlayerTurn, escapableCondition, escapeBonus, currentHeroUid, concentrationOf, openingPending, OFFENSIVE_KINDS, mapChoices, areaSpellOf, areaPreview } from '../../utils/encounter';
 import { rangeCells, describeArea, needsAim } from '../../utils/battleAreas';
@@ -21,7 +21,7 @@ const LOG_COLORS = {
   condition: 'text-fuchsia-300', conditionEnd: 'text-teal-300', herodown: 'text-red-300 font-semibold',
   surprise: 'text-orange-300 font-semibold', opening: 'text-yellow-200 font-semibold',
   tactic: 'text-orange-200/80 italic', enemyHeal: 'text-rose-300', enemySpell: 'text-red-300 font-semibold',
-  move: 'text-stone-500', flee: 'text-amber-200 font-semibold'
+  move: 'text-stone-500', flee: 'text-amber-200 font-semibold', trap: 'text-violet-300 font-semibold'
 };
 
 const ACTION_TABS = [
@@ -69,7 +69,9 @@ function SurprisedBadge() {
 
 function EnemyCard({ enemy, selected, onSelect, isTurn, nameOf, surprised = false }) {
   const out = enemy.status !== 'active';
-  const percent = Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100));
+  // With a human DM the players see how hurt it looks, not its hit points (dmFightView.js)
+  const hidden = enemy.hp == null;
+  const percent = hidden ? 0 : Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100));
   return (
     <button
       type="button"
@@ -95,10 +97,16 @@ function EnemyCard({ enemy, selected, onSelect, isTurn, nameOf, surprised = fals
         <p className="text-[10px] text-stone-500 mt-1">{STATUS_LABELS[enemy.status]}</p>
       ) : (
         <>
-          <div className="mt-1.5 h-1.5 rounded-full bg-stone-900 overflow-hidden">
-            <div className={`h-full ${percent > 50 ? 'bg-emerald-500' : percent > 25 ? 'bg-amber-500' : 'bg-red-500'}`} style={{ width: `${percent}%` }} />
-          </div>
-          <p className="text-[10px] font-mono text-stone-500 mt-0.5">{enemy.hp}/{enemy.maxHp} PG{enemy.skipTurns ? ' · pierde su turno' : ''}</p>
+          {hidden ? (
+            <p className="text-[10px] text-stone-400 mt-1">{enemy.health || 'Herido'}{enemy.skipTurns ? ' · pierde su turno' : ''}</p>
+          ) : (
+            <>
+              <div className="mt-1.5 h-1.5 rounded-full bg-stone-900 overflow-hidden">
+                <div className={`h-full ${percent > 50 ? 'bg-emerald-500' : percent > 25 ? 'bg-amber-500' : 'bg-red-500'}`} style={{ width: `${percent}%` }} />
+              </div>
+              <p className="text-[10px] font-mono text-stone-500 mt-0.5">{enemy.hp}/{enemy.maxHp} PG{enemy.skipTurns ? ' · pierde su turno' : ''}</p>
+            </>
+          )}
           <ConditionBadges creature={enemy} nameOf={nameOf} focusable={false} size="xs" className="mt-1" />
           {surprised && <div className="mt-1"><SurprisedBadge /></div>}
         </>
@@ -142,8 +150,11 @@ function HeroCard({ hero, encounter, isTurn, nameOf, surprised = false }) {
  * onAction(action) — see playerAction in encounter.js; onFinish() closes a finished fight.
  * finishLabel: text of that button; endActions: more buttons for a finished fight
  * (e.g. "Revivir en el simulador"); banner: a line above the fight (the simulator's notice).
+ * A human DM's screen: `dmPanel` (their tools, under the board), `board` (props that
+ * replace the board's: placing creatures and traps, the moves of a creature they play)
+ * and `turnNote` (the line of whose turn it is, when it is not a hero's).
  */
-export default function CombatView({ encounter, heroes: heroesIn = null, character: lone = null, onAction, onFinish, busy, finishLabel = 'Volver a la crónica', endActions = null, banner = null, waitingFor = null, canFinish = true }) {
+export default function CombatView({ encounter, heroes: heroesIn = null, character: lone = null, onAction, onFinish, busy, finishLabel = 'Volver a la crónica', endActions = null, banner = null, waitingFor = null, canFinish = true, dmPanel = null, board = null, turnNote = null }) {
   const heroes = heroesIn || (lone ? [lone] : []);
   const turnUid = currentHeroUid(encounter);
   // The hero whose turn it is acts; between turns, the first one still standing is shown
@@ -262,8 +273,10 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
               at: aiming.at,
               onAim: cell => setAiming(a => ({ ...a, at: cell }))
             } : null}
+            {...(board || {})}
           />
         )}
+        {dmPanel}
         {aiming && canAct && aimingSpell && (
           <div className="max-w-[28rem] mx-auto rounded-lg border border-orange-500/50 bg-orange-950/30 p-2 space-y-1.5" role="status">
             <p className="text-xs text-orange-100">
@@ -353,7 +366,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
               <span className={`basis-full sm:basis-auto sm:shrink-0 max-w-full sm:ml-auto sm:text-right text-[11px] font-mono ${playerTurn ? 'text-amber-300' : 'text-stone-500'}`}>
                 {playerTurn
                   ? `${group ? `Turno de ${character.name}` : 'Tu turno'} · objetivo: ${living.find(e => e.uid === targetUid)?.name || '—'}${reachOf ? ' (a tu alcance)' : choices && targetUid && !opening ? ' (fuera de alcance)' : ''}${bonusUsed ? ' · acción adicional usada' : ''}`
-                  : waitingFor && isPlayerTurn(encounter) ? `Turno de ${character.name} · lo juega ${waitingFor}` : 'Los enemigos actúan…'}
+                  : waitingFor && isPlayerTurn(encounter) ? `Turno de ${character.name} · lo juega ${waitingFor}` : turnNote || 'Los enemigos actúan…'}
               </span>
             </div>
 
@@ -395,7 +408,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
 
             {group && (tab === 'spells' || tab === 'other') && (
               <div className="mb-2 flex flex-wrap items-center gap-1 text-[10px]" role="radiogroup" aria-label="Sobre quién usar pociones y curaciones">
-                <span className="text-stone-500">Pociones y curaciones sobre:</span>
+                <span className="text-stone-500">Pociones, curaciones y restablecimientos sobre:</span>
                 {heroes.map(h => {
                   const self = h.id === character.id;
                   const on = self ? !ally : ally?.id === h.id;
@@ -436,7 +449,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   {spells.map(spell => (
                     <button key={spell.id} disabled={!canAct || (['attack', 'save', 'auto'].includes(spell.kind) && !targetUid && !areaOf(spell))}
-                      onClick={() => (areaOf(spell) ? startAim(spell) : (spell.kind === 'heal' ? actOnAlly : act)({ type: 'spell', spellId: spell.id }))}
+                      onClick={() => (areaOf(spell) ? startAim(spell) : (spell.kind === 'heal' || spellCures(spell.id) ? actOnAlly : act)({ type: 'spell', spellId: spell.id }))}
                       className={`text-left p-2 rounded-lg bg-[#17121f] border hover:border-purple-500/60 disabled:opacity-40 ${suggested('spell', spell.id) ? 'border-yellow-500/70 ring-1 ring-yellow-500/40' : 'border-stone-800'}`}>
                       <span className="block text-xs font-semibold text-purple-100">{spell.name} <span className="text-stone-500 font-normal">· {spell.level === 0 ? 'truco' : `nivel ${spell.level}`}</span></span>
                       <span className="block text-[10px] font-mono text-stone-400">{spellSummary(spell)}{areaOf(spell) ? ` · ${describeArea(areaOf(spell))}` : ''}</span>

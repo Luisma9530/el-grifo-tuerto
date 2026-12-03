@@ -7,7 +7,8 @@ const initials = name => String(name || '?').split(/\s+/).filter(Boolean).map(w 
 
 /**
  * The battle map of a fight (see utils/battlemap.js): obstacles, difficult
- * terrain, lasting zones, every creature (big ones over several squares), the
+ * terrain, lasting zones, the DM's traps (hidden ones only reach the DM's screen;
+ * a sprung one is seen by everyone), every creature (big ones over several squares), the
  * squares the hero whose turn it is can reach (orange: leaving an enemy's reach
  * there lets it make an opportunity attack) and the enemies in reach.
  * Tap a reachable square to move (an orange one asks for a second tap); tap an
@@ -17,8 +18,11 @@ const initials = name => String(name || '?').split(/\s+/).filter(Boolean).map(w 
  * @param onMove   (cell) => void, or null when the player can't move now
  * @param aim      null, or { range: {x,y}[] | null, cells: {x,y}[] | null, at: {x,y} | null, onAim: (cell) => void }
  *   range: squares within the spell's range; cells: the squares the area would cover
+ * @param editor   the DM placing creatures or traps: null, or { onCell: (cell) => void, selected: uid | null }
+ *   (every tap goes to onCell)
+ * @param onSelectHero  (uid) => void: tapping a hero picks it (the DM playing a creature), or null
  */
-export default function BattleMap({ encounter, heroes, choices, turnUid, targetUid, onSelectTarget, onMove, nameOf, aim = null }) {
+export default function BattleMap({ encounter, heroes, choices, turnUid, targetUid, onSelectTarget, onMove, nameOf, aim = null, editor = null, onSelectHero = null }) {
   const map = encounter.map;
   const [armed, setArmed] = useState(null);
   if (!map) return null;
@@ -26,6 +30,7 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
   const cellOf = (x, y) => y * size + x;
   const obstacles = new Map(map.obstacles.map(o => [cellOf(o.x, o.y), o]));
   const rough = new Map((map.difficult || []).map(d => [cellOf(d.x, d.y), d]));
+  const traps = new Map((encounter.traps || []).map(t => [cellOf(t.x, t.y), t]));
   const zoned = new Map();
   (encounter.zones || []).forEach(z => zoneCells(map, z).forEach(c => zoned.set(cellOf(c.x, c.y), z)));
   const reachable = new Map((onMove && choices && !aim ? choices.cells : []).map(c => [cellOf(c.x, c.y), c]));
@@ -38,9 +43,11 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
 
   const tapCell = (x, y) => {
     if (aim) { aim.onAim({ x, y }); return; }
+    if (editor) { editor.onCell({ x, y }); return; }
     const k = cellOf(x, y);
     const uid = tokenAt(map, { x, y });
     if (uid && map.tokens[uid].side === 'enemy') { onSelectTarget?.(uid); return; }
+    if (uid && map.tokens[uid].side === 'hero' && onSelectHero) { onSelectHero(uid); return; }
     const spot = reachable.get(k);
     if (!spot) { setArmed(null); return; }
     if (spot.provokes.length && armed !== k) { setArmed(k); return; }
@@ -64,6 +71,7 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
             const obstacle = obstacles.get(k);
             const difficult = rough.get(k);
             const zone = zoned.get(k);
+            const trap = traps.get(k);
             const uid = tokenAt(map, { x, y });
             const spot = reachable.get(k);
             const enemy = uid && map.tokens[uid].side === 'enemy' ? enemyOf(uid) : null;
@@ -75,6 +83,7 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
             if (uid) parts.push(`${nameOf(uid)}${down ? ' (inconsciente)' : ''}${reach ? (reach.disadvantage ? ', a tu alcance con desventaja' : ', a tu alcance') : ''}${reach?.cover ? ` (${COVER[reach.cover].name})` : ''}`);
             if (difficult) parts.push(`${DIFFICULT[difficult.kind]?.name}: terreno difícil`);
             if (zone) parts.push(`zona de ${zone.name}`);
+            if (trap) parts.push(trap.sprung ? `trampa ya saltada: ${trap.trap?.name || 'trampa'}` : `trampa oculta (solo la ves tú): ${trap.trap?.name || 'trampa'}`);
             if (aim && inArea.has(k)) parts.push('dentro del área');
             if (spot) parts.push(`Moverte aquí (${metres(spot.steps)})${spot.provokes.length ? `: provoca ataque de oportunidad de ${spot.provokes.map(nameOf).join(', ')}` : ''}`);
             const label = parts.length ? parts.join(' · ') : `Casilla ${x + 1}, ${y + 1}`;
@@ -92,12 +101,13 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
                 title={label}
                 aria-label={label}
                 onClick={() => tapCell(x, y)}
-                disabled={!aim && !uid && !spot}
+                disabled={!aim && !editor && !uid && !spot}
                 className={`relative flex items-center justify-center border-[0.5px] border-stone-800/60 text-[clamp(9px,2.6vw,14px)] leading-none ${tint} ${aim && inRange.has(k) ? 'cursor-crosshair' : ''} disabled:cursor-default`}
               >
                 {obstacle && <span aria-hidden="true" className="opacity-80">{OBSTACLES[obstacle.kind]?.icon}</span>}
                 {!obstacle && difficult && !uid && <span aria-hidden="true" className="opacity-45 text-[0.7em]">{DIFFICULT[difficult.kind]?.icon}</span>}
                 {zone && !uid && !obstacle && <span aria-hidden="true" className="absolute inset-0 border border-fuchsia-400/40" />}
+                {trap && !uid && <span aria-hidden="true" className={`absolute inset-0 flex items-center justify-center text-[0.8em] ${trap.sprung ? 'opacity-90' : 'opacity-60 bg-violet-700/25 border border-dashed border-violet-400/60'}`}>{trap.sprung ? '⚠️' : '⚙️'}</span>}
                 {aim?.at && aim.at.x === x && aim.at.y === y && <span aria-hidden="true" className="absolute inset-0 ring-2 ring-inset ring-orange-300" />}
               </button>
             );
@@ -124,6 +134,7 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
                       : 'bg-red-900 text-red-50'
                   } ${
                     caught ? 'border-orange-300 ring-2 ring-orange-400/80'
+                      : editor?.selected === t.uid ? 'border-violet-300 ring-2 ring-violet-400/80'
                       : t.uid === turnUid ? 'border-amber-300 ring-2 ring-amber-400/60'
                         : t.uid === targetUid ? 'border-yellow-200 ring-2 ring-yellow-300/70'
                           : reach ? (reach.disadvantage ? 'border-amber-500' : 'border-emerald-400')

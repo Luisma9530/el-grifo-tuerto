@@ -5,6 +5,8 @@
 // Only the fields listed here are sent: the Gemini keys are not part of the game
 // state and never get in (security.js checks it again before sending).
 
+import { publicFight } from '../utils/dmFightView';
+
 export const MAX_CHRONICLE = 50;
 export const MAX_COMBAT_LOG = 50;
 export const MAX_EVENTS = 30;
@@ -70,12 +72,15 @@ export const publicRoom = room => ({
 /**
  * Every section of the shared state.
  * @param game the host's state: { title, world, party, messages, suggestedActions, encounter, encounters, lanes,
- *   quests, events, summary, isGenerating, combatBusy, pendingRecruit, room, aiActive, dmAsks, shops }
+ *   quests, events, summary, isGenerating, combatBusy, pendingRecruit, room, aiActive, dmAsks, shops, humanDm }
+ *   humanDm: the fights go out as the players of a human DM see them (publicFight of dmFightView.js)
  *   dmAsks: the rolls a human DM asked for, already without the outcome the DM may have
  *   decided (publicAsks of dmRolls.js); only the known fields are copied again here
  */
 export function buildSections(game) {
-  const trimFight = fight => (fight ? { ...fight, log: (fight.log || []).slice(-MAX_COMBAT_LOG) } : null);
+  // With a human DM the players never see the creatures' hit points nor the hidden traps (dmCombat.js)
+  const seen = fight => (game.humanDm ? publicFight(fight) : fight);
+  const trimFight = fight => (fight ? seen({ ...fight, log: (fight.log || []).slice(-MAX_COMBAT_LOG) }) : null);
   const encounter = trimFight(game.encounter);
   // The fights of the groups apart, one per group ({ [groupId]: encounter })
   const encounters = Object.fromEntries(Object.entries(game.encounters || {}).filter(([, f]) => f).map(([lane, f]) => [lane, trimFight(f)]));

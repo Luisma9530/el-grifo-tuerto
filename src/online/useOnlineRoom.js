@@ -47,6 +47,7 @@ export function useHostRoom({ campaignId, kind, getGame, onCombat, onDirect = ()
   // The host's signing key (to sign its offer to receive lent keys), kept with the room
   const signerRef = useRef(null);
   const callbacks = useRef({ getGame, onCombat, onDirect, getWhispers });
+  const openingRef = useRef(false);
   callbacks.current = { getGame, onCombat, onDirect, getWhispers };
 
   const save = useCallback((room, identities, active = true) => {
@@ -58,7 +59,9 @@ export function useHostRoom({ campaignId, kind, getGame, onCombat, onDirect = ()
   // hostName: the name typed when opening it (null when it reopens by itself: the saved one is kept)
   // mode: who narrates, 'duncan' or 'dm' (a human DM); null keeps the saved room's
   const open = useCallback(async (hostName, { mode = null } = {}) => {
-    if (!kind || !campaignId || sessionRef.current) return;
+    // (one opening at a time: two at once would leave two sessions answering every player)
+    if (!kind || !campaignId || sessionRef.current || openingRef.current) return;
+    openingRef.current = true;
     setState(s => ({ ...s, status: 'opening', error: null }));
     const saved = read(HOST_KEY(campaignId));
     const restored = saved?.room ? restoreRoom(saved.room, { hostName }) : null;
@@ -90,6 +93,8 @@ export function useHostRoom({ campaignId, kind, getGame, onCombat, onDirect = ()
     } catch (err) {
       console.error(err);
       setState({ status: 'error', room: null, error: err?.message || 'No se pudo abrir la sala.', lenders: [], lentCounts: {}, print: '' });
+    } finally {
+      openingRef.current = false;
     }
   }, [kind, campaignId, save]);
 
