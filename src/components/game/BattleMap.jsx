@@ -21,8 +21,10 @@ const initials = name => String(name || '?').split(/\s+/).filter(Boolean).map(w 
  * @param editor   the DM placing creatures or traps: null, or { onCell: (cell) => void, selected: uid | null }
  *   (every tap goes to onCell)
  * @param onSelectHero  (uid) => void: tapping a hero picks it (the DM playing a creature), or null
+ * @param fit      true: the board takes the room its parent leaves (as big as fits in its width and
+ *   height, so the whole fight stays on screen); false: as wide as the column, up to 28rem
  */
-export default function BattleMap({ encounter, heroes, choices, turnUid, targetUid, onSelectTarget, onMove, nameOf, aim = null, editor = null, onSelectHero = null }) {
+export default function BattleMap({ encounter, heroes, choices, turnUid, targetUid, onSelectTarget, onMove, nameOf, aim = null, editor = null, onSelectHero = null, fit = false }) {
   const map = encounter.map;
   const [armed, setArmed] = useState(null);
   if (!map) return null;
@@ -57,8 +59,11 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
   const armedSpot = armed != null ? reachable.get(armed) : null;
 
   return (
-    <div className="space-y-1.5">
-      <div className="relative w-full max-w-[28rem] mx-auto aspect-square">
+    <div className={fit ? 'flex-1 min-h-0 flex flex-col gap-1.5' : 'space-y-1.5'}>
+      {/* With `fit`, the box measures the free room (size containment): the board is the biggest
+          square that fits in it with room left for the legend under it */}
+      <div className={fit ? 'flex-1 min-h-0 [container-type:size] flex flex-col items-center gap-1.5' : 'space-y-1.5'}>
+      <div className={`relative mx-auto aspect-square shrink-0 ${fit ? 'w-[min(100cqw,calc(100cqh-3.5rem))]' : 'w-full max-w-[28rem]'}`}>
         <div
           className="grid w-full h-full rounded-lg overflow-hidden border border-stone-700 bg-[#1a1712] select-none"
           style={{ gridTemplateColumns: `repeat(${size}, minmax(0, 1fr))` }}
@@ -102,7 +107,7 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
                 aria-label={label}
                 onClick={() => tapCell(x, y)}
                 disabled={!aim && !editor && !uid && !spot}
-                className={`relative flex items-center justify-center border-[0.5px] border-stone-800/60 text-[clamp(9px,2.6vw,14px)] leading-none ${tint} ${aim && inRange.has(k) ? 'cursor-crosshair' : ''} disabled:cursor-default`}
+                className={`relative flex items-center justify-center border-[0.5px] border-stone-800/60 ${fit ? 'text-[clamp(9px,2.6cqmin,20px)]' : 'text-[clamp(9px,2.6vw,14px)]'} leading-none ${tint} ${aim && inRange.has(k) ? 'cursor-crosshair' : ''} disabled:cursor-default`}
               >
                 {obstacle && <span aria-hidden="true" className="opacity-80">{OBSTACLES[obstacle.kind]?.icon}</span>}
                 {!obstacle && difficult && !uid && <span aria-hidden="true" className="opacity-45 text-[0.7em]">{DIFFICULT[difficult.kind]?.icon}</span>}
@@ -128,7 +133,7 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
                 style={{ left: `${(t.x / size) * 100}%`, top: `${(t.y / size) * 100}%`, width: `${(t.n / size) * 100}%`, height: `${(t.n / size) * 100}%` }}
               >
                 <span
-                  className={`relative w-[84%] h-[84%] rounded-full flex items-center justify-center font-bold border-2 ${t.n > 1 ? 'text-[clamp(10px,3.2vw,16px)]' : 'text-[clamp(7px,2.1vw,11px)]'} ${
+                  className={`relative w-[84%] h-[84%] rounded-full flex items-center justify-center font-bold border-2 ${t.n > 1 ? (fit ? 'text-[clamp(10px,3.2cqmin,22px)]' : 'text-[clamp(10px,3.2vw,16px)]') : (fit ? 'text-[clamp(7px,2.2cqmin,15px)]' : 'text-[clamp(7px,2.1vw,11px)]')} ${
                     t.side === 'hero'
                       ? `bg-sky-800 text-sky-50 ${down ? 'opacity-50 grayscale' : ''}`
                       : 'bg-red-900 text-red-50'
@@ -149,12 +154,13 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
           })}
         </div>
       </div>
-      <p className="text-[10px] text-stone-400 text-center leading-snug">
+      <p className={`text-[10px] text-stone-400 text-center leading-snug ${fit ? 'w-[min(100cqw,calc(100cqh-3.5rem))]' : ''}`}>
         {TERRAINS[map.terrain]?.name} · casillas de 1,5 m{(map.difficult || []).length ? ' · marrón: terreno difícil (mover cuesta el doble)' : ''}{(encounter.zones || []).length ? ' · morado: zona de un conjuro' : ''}
         {aim ? ' · azul: alcance del conjuro; naranja: lo que cubre el área' : ''}
         {!aim && choices && onMove ? ` · te quedan ${metres(choices.left)} de movimiento${choices.dashed ? ' (corriendo)' : ''}${choices.disengaged ? ' · retirada: sin ataques de oportunidad' : ''}` : ''}
         {!aim && choices && onMove ? ' · verde: puedes ir; naranja: provoca ataque de oportunidad; borde verde: a tu alcance (ámbar, con desventaja); 🛡️: tiene cobertura' : ''}
       </p>
+      </div>
       {armedSpot && !aim && (
         <p className="text-[11px] text-orange-200 text-center" role="status">
           Si vas ahí, {armedSpot.provokes.map(nameOf).join(' y ')} {armedSpot.provokes.length > 1 ? 'te atacarán' : 'te atacará'} al alejarte. Pulsa otra vez la casilla para moverte.

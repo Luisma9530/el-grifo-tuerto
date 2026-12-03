@@ -55,6 +55,29 @@ function SwapGear({ character, disabled, onSwap }) {
   );
 }
 
+/**
+ * Room for the side-by-side layout: the fight's own box (not the window, since the
+ * columns of the game screen take part of it) must be at least this big.
+ */
+const WIDE_LAYOUT = { width: 700, height: 430 };
+// The right-hand column of that layout: who fights, the log and the actions
+const sideWidth = 'w-[clamp(20rem,45%,36rem)]';
+
+/** True while the element is big enough for the side-by-side layout (false without ResizeObserver). */
+function useWideLayout(ref) {
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const check = () => setWide(el.clientWidth >= WIDE_LAYOUT.width && el.clientHeight >= WIDE_LAYOUT.height);
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+  return wide;
+}
+
 const STATUS_LABELS = { dead: 'Abatido', fled: 'Ha huido', surrendered: 'Se ha rendido' };
 
 /** Caught off guard at the start of the fight (shown during the first round). */
@@ -67,7 +90,7 @@ function SurprisedBadge() {
   );
 }
 
-function EnemyCard({ enemy, selected, onSelect, isTurn, nameOf, surprised = false }) {
+function EnemyCard({ enemy, selected, onSelect, isTurn, nameOf, surprised = false, compact = false }) {
   const out = enemy.status !== 'active';
   // With a human DM the players see how hurt it looks, not its hit points (dmFightView.js)
   const hidden = enemy.hp == null;
@@ -78,7 +101,7 @@ function EnemyCard({ enemy, selected, onSelect, isTurn, nameOf, surprised = fals
       onClick={onSelect}
       disabled={out}
       aria-pressed={selected}
-      className={`text-left p-2.5 rounded-xl border transition-colors ${
+      className={`text-left ${compact ? 'px-2 py-1.5 rounded-lg' : 'p-2.5 rounded-xl'} border transition-colors ${
         out ? 'bg-stone-950/60 border-stone-900 opacity-50' :
         selected ? 'bg-red-500/15 border-red-400' : 'bg-[#17131f] border-stone-800 hover:border-red-700/60'
       } ${isTurn ? 'ring-2 ring-amber-400/70' : ''}`}
@@ -101,10 +124,15 @@ function EnemyCard({ enemy, selected, onSelect, isTurn, nameOf, surprised = fals
             <p className="text-[10px] text-stone-400 mt-1">{enemy.health || 'Herido'}{enemy.skipTurns ? ' · pierde su turno' : ''}</p>
           ) : (
             <>
-              <div className="mt-1.5 h-1.5 rounded-full bg-stone-900 overflow-hidden">
-                <div className={`h-full ${percent > 50 ? 'bg-emerald-500' : percent > 25 ? 'bg-amber-500' : 'bg-red-500'}`} style={{ width: `${percent}%` }} />
+              <div className={compact ? 'mt-1 flex items-center gap-1.5' : ''}>
+                <div className={`${compact ? 'flex-1' : 'mt-1.5'} h-1.5 rounded-full bg-stone-900 overflow-hidden`}>
+                  <div className={`h-full ${percent > 50 ? 'bg-emerald-500' : percent > 25 ? 'bg-amber-500' : 'bg-red-500'}`} style={{ width: `${percent}%` }} />
+                </div>
+                {compact && <span className="text-[10px] font-mono text-stone-400 leading-none shrink-0">{enemy.hp}/{enemy.maxHp} PG</span>}
               </div>
-              <p className="text-[10px] font-mono text-stone-500 mt-0.5">{enemy.hp}/{enemy.maxHp} PG{enemy.skipTurns ? ' · pierde su turno' : ''}</p>
+              {(!compact || enemy.skipTurns) && (
+                <p className="text-[10px] font-mono text-stone-500 mt-0.5">{compact ? 'Pierde su turno' : `${enemy.hp}/${enemy.maxHp} PG${enemy.skipTurns ? ' · pierde su turno' : ''}`}</p>
+              )}
             </>
           )}
           <ConditionBadges creature={enemy} nameOf={nameOf} focusable={false} size="xs" className="mt-1" />
@@ -116,12 +144,12 @@ function EnemyCard({ enemy, selected, onSelect, isTurn, nameOf, surprised = fals
 }
 
 /** A hero of the party in the fight: HP, AC, conditions, concentration; the one whose turn it is is highlighted. */
-function HeroCard({ hero, encounter, isTurn, nameOf, surprised = false }) {
+function HeroCard({ hero, encounter, isTurn, nameOf, surprised = false, compact = false }) {
   const conc = concentrationOf(encounter, hero.id || 'player');
   const down = hero.hp <= 0;
   return (
-    <div className={`flex items-center gap-3 p-2.5 rounded-xl border ${isTurn ? 'bg-sky-950/40 border-amber-400 ring-2 ring-amber-400/50' : 'bg-[#121620] border-sky-900/40'} ${down ? 'opacity-70' : ''}`}>
-      <span className={`text-xl ${down ? 'grayscale' : ''}`}>{hero.avatar || '🛡️'}</span>
+    <div className={`flex items-center ${compact ? 'gap-2 px-2 py-1.5 rounded-lg' : 'gap-3 p-2.5 rounded-xl'} border ${isTurn ? 'bg-sky-950/40 border-amber-400 ring-2 ring-amber-400/50' : 'bg-[#121620] border-sky-900/40'} ${down ? 'opacity-70' : ''}`}>
+      <span className={`${compact ? 'text-lg' : 'text-xl'} ${down ? 'grayscale' : ''}`}>{hero.avatar || '🛡️'}</span>
       <div className="flex-1 min-w-0">
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-sky-100 truncate">{hero.name}{isTurn ? ' · su turno' : ''}</span>
@@ -130,7 +158,7 @@ function HeroCard({ hero, encounter, isTurn, nameOf, surprised = false }) {
         <div className="mt-1 h-1.5 rounded-full bg-stone-900 overflow-hidden">
           <div className="h-full bg-gradient-to-r from-emerald-600 to-emerald-400" style={{ width: `${Math.max(0, Math.round((hero.hp / hero.maxHp) * 100))}%` }} />
         </div>
-        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+        <div className={`${compact ? 'mt-1 empty:hidden' : 'mt-1.5'} flex flex-wrap items-center gap-1`}>
           <ConditionBadges creature={hero} nameOf={nameOf} />
           {surprised && <SurprisedBadge />}
           {conc && (
@@ -153,6 +181,10 @@ function HeroCard({ hero, encounter, isTurn, nameOf, surprised = false }) {
  * A human DM's screen: `dmPanel` (their tools, under the board), `board` (props that
  * replace the board's: placing creatures and traps, the moves of a creature they play)
  * and `turnNote` (the line of whose turn it is, when it is not a hero's).
+ * Layout: with room (WIDE_LAYOUT, measured on its own box) the board fills the left and the
+ * right-hand column holds who fights, the log and the actions (with the DM's tools), so the
+ * page never scrolls; on a phone they go one under the other. Either way a new line of the
+ * log scrolls only the log's box, never the page.
  */
 export default function CombatView({ encounter, heroes: heroesIn = null, character: lone = null, onAction, onFinish, busy, finishLabel = 'Volver a la crónica', endActions = null, banner = null, waitingFor = null, canFinish = true, dmPanel = null, board = null, turnNote = null }) {
   const heroes = heroesIn || (lone ? [lone] : []);
@@ -168,7 +200,6 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
   const [targetUid, setTargetUid] = useState(opening ? suggest.targetUid || null : living[0]?.uid || null);
   const [raging, setRaging] = useState(false);
   const [tab, setTab] = useState(suggest.type === 'spell' || (opening?.choices?.spells?.length && !opening.choices.options?.length) ? 'spells' : 'attacks');
-  const logEnd = useRef(null);
   // Online: the hero of this turn is played by somebody else (`waitingFor`: who)
   const playerTurn = isPlayerTurn(encounter) && !busy && !waitingFor;
   const over = encounter.status !== 'active';
@@ -181,9 +212,21 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
     if (!living.some(e => e.uid === targetUid)) setTargetUid(living[0]?.uid || null);
   }, [living, targetUid, waitPick]);
 
+  // Side by side when the screen is big enough (see the layout at the end)
+  const root = useRef(null);
+  const wide = useWideLayout(root);
+
+  // A new line of the log: scroll the log's own box to it (never the page, so the board stays in view)
+  const logBox = useRef(null);
+  const logShown = useRef(false);
   useEffect(() => {
-    logEnd.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [encounter.log.length]);
+    const box = logBox.current;
+    if (!box) return;
+    const top = box.scrollHeight;
+    if (typeof box.scrollTo === 'function') box.scrollTo({ top, behavior: logShown.current ? 'smooth' : 'auto' });
+    else box.scrollTop = top;
+    logShown.current = true;
+  }, [encounter.log.length, wide]);
 
   const spells = spellRows(character).filter(s => !s.blocked && (!opening || OFFENSIVE_KINDS.includes(s.kind)));
   const surprisedNow = uid => encounter.round === 1 && !over && (encounter.surprise?.uids || []).includes(uid);
@@ -229,106 +272,111 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
     setAiming(null);
   };
 
-  return (
-    <div className="h-full flex flex-col bg-[radial-gradient(ellipse_at_top,_#1d1018_0%,_#0b0a0e_100%)]">
-      {banner}
-      {/* Header: round and initiative */}
-      <div className="px-4 py-2.5 border-b border-red-950/60 bg-[#140d14] flex items-center gap-3 overflow-x-auto">
-        <span className="font-cinzel font-bold text-red-200 text-sm shrink-0 flex items-center gap-1.5">
-          {opening ? <><Zap className="w-4 h-4 text-yellow-300" /> Golpe de apertura</> : <><Swords className="w-4 h-4" /> Ronda {encounter.round}</>}
-        </span>
-        <div className="flex items-center gap-1.5 text-[10px] font-mono">
-          {encounter.order.map((slot, index) => {
-            const enemy = slot.kind === 'enemy' ? encounter.enemies.find(e => e.uid === slot.uid) : null;
-            if (enemy && enemy.status !== 'active') return null;
-            const current = index === encounter.turn && !over && !opening;
-            return (
-              <span key={slot.uid || 'player'}
-                className={`px-2 py-0.5 rounded border whitespace-nowrap ${
-                  current ? 'bg-amber-500/20 border-amber-400 text-amber-200' :
-                  slot.kind === 'player' ? 'border-sky-800/60 text-sky-300' : 'border-stone-800 text-stone-400'
-                }`}>
-                {slot.initiative} · {slot.kind === 'player' ? nameOf(slot.uid || 'player') : enemy.name}
-              </span>
-            );
-          })}
-        </div>
-      </div>
+  // The pieces of the screen; `wide` puts them side by side (see the layout below)
+  const boardBlock = hasMap ? (
+    <BattleMap
+      encounter={encounter}
+      heroes={heroes}
+      choices={choices}
+      turnUid={over || !isPlayerTurn(encounter) ? null : turnUid}
+      targetUid={targetUid}
+      onSelectTarget={setTargetUid}
+      onMove={canMove ? to => onAction({ type: 'move', to }) : null}
+      nameOf={nameOf}
+      fit={wide}
+      aim={aiming && canAct ? {
+        range: rangeCells(encounter.map, preview?.area || areaOf(aimingSpell || {}), positionOf(encounter.map, turnUid)),
+        cells: preview?.ok ? preview.cells : null,
+        at: aiming.at,
+        onAim: cell => setAiming(a => ({ ...a, at: cell }))
+      } : null}
+      {...(board || {})}
+    />
+  ) : null;
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
-        {/* The battle map */}
-        {hasMap && (
-          <BattleMap
-            encounter={encounter}
-            heroes={heroes}
-            choices={choices}
-            turnUid={over || !isPlayerTurn(encounter) ? null : turnUid}
-            targetUid={targetUid}
-            onSelectTarget={setTargetUid}
-            onMove={canMove ? to => onAction({ type: 'move', to }) : null}
+  const aimBlock = aiming && canAct && aimingSpell ? (
+    <div className="w-full max-w-[28rem] mx-auto shrink-0 rounded-lg border border-orange-500/50 bg-orange-950/30 p-2 space-y-1.5" role="status">
+      <p className="text-xs text-orange-100">
+        <strong>{aimingSpell.name}</strong> ({describeArea(areaOf(aimingSpell))}):{' '}
+        {needsAim(areaOf(aimingSpell)) ? 'toca la casilla donde apuntarla. ' : ''}
+        {preview?.ok
+          ? (preview.uids.length ? `Alcanza a ${preview.uids.map(nameOf).join(', ')}.` : 'No alcanzaría a nadie.')
+          : preview?.error || ''}
+        {preview?.ok && preview.allies.length > 0 && <span className="text-red-300 font-semibold"> ¡Cuidado: también a {preview.allies.map(nameOf).join(', ')}!</span>}
+      </p>
+      <div className="flex gap-2">
+        <button disabled={!preview?.ok} onClick={castAimed} className="px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 text-stone-950 text-xs font-bold disabled:opacity-40">Lanzar aquí</button>
+        <button onClick={() => setAiming(null)} className="px-3 py-1 rounded-lg border border-stone-600 text-stone-300 text-xs">Cancelar</button>
+      </div>
+    </div>
+  ) : null;
+
+  const combatants = (
+    <>
+      {/* Enemies */}
+      <div className={`grid gap-2 ${wide ? 'grid-cols-[repeat(auto-fill,minmax(11rem,1fr))]' : 'grid-cols-2 md:grid-cols-3'}`}>
+        {encounter.enemies.map(enemy => (
+          <EnemyCard
+            key={enemy.uid}
+            enemy={enemy}
+            selected={enemy.uid === targetUid}
+            isTurn={currentTurn?.uid === enemy.uid && !over && !opening}
+            onSelect={() => setTargetUid(enemy.uid)}
             nameOf={nameOf}
-            aim={aiming && canAct ? {
-              range: rangeCells(encounter.map, preview?.area || areaOf(aimingSpell || {}), positionOf(encounter.map, turnUid)),
-              cells: preview?.ok ? preview.cells : null,
-              at: aiming.at,
-              onAim: cell => setAiming(a => ({ ...a, at: cell }))
-            } : null}
-            {...(board || {})}
+            surprised={surprisedNow(enemy.uid)}
+            compact={wide}
           />
-        )}
-        {dmPanel}
-        {aiming && canAct && aimingSpell && (
-          <div className="max-w-[28rem] mx-auto rounded-lg border border-orange-500/50 bg-orange-950/30 p-2 space-y-1.5" role="status">
-            <p className="text-xs text-orange-100">
-              <strong>{aimingSpell.name}</strong> ({describeArea(areaOf(aimingSpell))}):{' '}
-              {needsAim(areaOf(aimingSpell)) ? 'toca la casilla donde apuntarla. ' : ''}
-              {preview?.ok
-                ? (preview.uids.length ? `Alcanza a ${preview.uids.map(nameOf).join(', ')}.` : 'No alcanzaría a nadie.')
-                : preview?.error || ''}
-              {preview?.ok && preview.allies.length > 0 && <span className="text-red-300 font-semibold"> ¡Cuidado: también a {preview.allies.map(nameOf).join(', ')}!</span>}
-            </p>
-            <div className="flex gap-2">
-              <button disabled={!preview?.ok} onClick={castAimed} className="px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 text-stone-950 text-xs font-bold disabled:opacity-40">Lanzar aquí</button>
-              <button onClick={() => setAiming(null)} className="px-3 py-1 rounded-lg border border-stone-600 text-stone-300 text-xs">Cancelar</button>
-            </div>
-          </div>
-        )}
-
-        {/* Enemies */}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-          {encounter.enemies.map(enemy => (
-            <EnemyCard
-              key={enemy.uid}
-              enemy={enemy}
-              selected={enemy.uid === targetUid}
-              isTurn={currentTurn?.uid === enemy.uid && !over && !opening}
-              onSelect={() => setTargetUid(enemy.uid)}
-              nameOf={nameOf}
-              surprised={surprisedNow(enemy.uid)}
-            />
-          ))}
-        </div>
-
-        {/* The party */}
-        <div className={`grid gap-2 ${group ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
-          {heroes.map(hero => (
-            <HeroCard key={hero.id || 'player'} hero={hero} encounter={encounter} nameOf={nameOf} isTurn={!over && (hero.id || 'player') === turnUid} surprised={surprisedNow(hero.id || 'player')} />
-          ))}
-        </div>
-
-        {/* Log */}
-        <div className="rounded-xl bg-black/30 border border-stone-800 p-3 max-h-64 overflow-y-auto text-xs space-y-1" aria-live="polite">
-          {encounter.log.map((entry, index) => (
-            <p key={index} className={LOG_COLORS[entry.kind] || 'text-stone-300'}>
-              <span className="text-stone-600 font-mono mr-1.5">R{entry.round}</span>{entry.text}
-            </p>
-          ))}
-          <div ref={logEnd} />
-        </div>
+        ))}
       </div>
 
-      {/* Actions */}
-      <div className="border-t border-red-950/60 bg-[#110d14] p-3">
+      {/* The party */}
+      <div className={`grid gap-2 ${!group ? 'grid-cols-1' : wide ? 'grid-cols-[repeat(auto-fill,minmax(13rem,1fr))]' : 'grid-cols-1 sm:grid-cols-2'}`}>
+        {heroes.map(hero => (
+          <HeroCard key={hero.id || 'player'} hero={hero} encounter={encounter} nameOf={nameOf} isTurn={!over && (hero.id || 'player') === turnUid} surprised={surprisedNow(hero.id || 'player')} compact={wide} />
+        ))}
+      </div>
+    </>
+  );
+
+  // The log scrolls on its own: a new line moves only this box, never the page or the board
+  const logBlock = (
+    <div ref={logBox} className={`rounded-xl bg-black/30 border border-stone-800 p-3 overflow-y-auto text-xs space-y-1 ${wide ? 'flex-1 min-h-[7rem]' : 'max-h-56'}`}
+      aria-live="polite" aria-label="Registro del combate" tabIndex={0}>
+      {encounter.log.map((entry, index) => (
+        <p key={index} className={LOG_COLORS[entry.kind] || 'text-stone-300'}>
+          <span className="text-stone-600 font-mono mr-1.5">R{entry.round}</span>{entry.text}
+        </p>
+      ))}
+    </div>
+  );
+
+  const header = (
+    <div className={`px-4 ${wide ? 'py-2' : 'py-2.5'} shrink-0 border-b border-red-950/60 bg-[#140d14] flex items-center gap-3 overflow-x-auto`}>
+      <span className="font-cinzel font-bold text-red-200 text-sm shrink-0 flex items-center gap-1.5">
+        {opening ? <><Zap className="w-4 h-4 text-yellow-300" /> Golpe de apertura</> : <><Swords className="w-4 h-4" /> Ronda {encounter.round}</>}
+      </span>
+      <div className="flex items-center gap-1.5 text-[10px] font-mono">
+        {encounter.order.map((slot, index) => {
+          const enemy = slot.kind === 'enemy' ? encounter.enemies.find(e => e.uid === slot.uid) : null;
+          if (enemy && enemy.status !== 'active') return null;
+          const current = index === encounter.turn && !over && !opening;
+          return (
+            <span key={slot.uid || 'player'}
+              className={`px-2 py-0.5 rounded border whitespace-nowrap ${
+                current ? 'bg-amber-500/20 border-amber-400 text-amber-200' :
+                slot.kind === 'player' ? 'border-sky-800/60 text-sky-300' : 'border-stone-800 text-stone-400'
+              }`}>
+              {slot.initiative} · {slot.kind === 'player' ? nameOf(slot.uid || 'player') : enemy.name}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  // Actions: what the hero of this turn does, or the end of the fight
+  const controls = (
+      <>
         {over ? (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-amber-100 flex items-center gap-2">
@@ -422,7 +470,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
               </div>
             )}
 
-            <div className="max-h-64 overflow-y-auto">
+            <div className={wide ? '' : 'max-h-64 overflow-y-auto'}>
               {tab === 'attacks' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   {rageBonus(character) > 0 && (
@@ -526,6 +574,50 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
             </div>
           </>
         )}
+      </>
+  );
+
+  const shell = 'h-full flex flex-col bg-[radial-gradient(ellipse_at_top,_#1d1018_0%,_#0b0a0e_100%)]';
+
+  // A computer: the board on the left; on the right who fights, the log and the actions.
+  // Everything fits on the screen and only the log (and a long list) scrolls inside its box.
+  if (wide) {
+    return (
+      <div ref={root} className={shell}>
+        {banner}
+        {header}
+        <div className="flex-1 min-h-0 flex gap-3 p-3">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
+            {boardBlock || <div className="min-h-0 overflow-y-auto space-y-2">{combatants}</div>}
+            {aimBlock}
+          </div>
+          <div className={`${sideWidth} shrink-0 min-h-0 flex flex-col gap-2`}>
+            {hasMap && <div className="shrink-0 max-h-[34%] overflow-y-auto space-y-2 pr-0.5" aria-label="Combatientes">{combatants}</div>}
+            {logBlock}
+            <div className={`shrink-0 ${dmPanel ? 'max-h-[55%]' : 'max-h-[48%]'} overflow-y-auto rounded-xl border border-red-950/60 bg-[#110d14] p-2.5 space-y-2`}>
+              {dmPanel}
+              <div>{controls}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // A phone or a narrow column: one under the other, the actions fixed at the bottom
+  return (
+    <div ref={root} className={shell}>
+      {banner}
+      {header}
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+        {boardBlock}
+        {dmPanel}
+        {aimBlock}
+        {combatants}
+        {logBlock}
+      </div>
+      <div className="shrink-0 border-t border-red-950/60 bg-[#110d14] p-3">
+        {controls}
       </div>
     </div>
   );

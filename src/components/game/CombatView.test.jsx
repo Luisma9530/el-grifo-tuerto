@@ -112,3 +112,52 @@ describe('CombatView: the battle map', () => {
     expect(button('Retirada')).toBeTruthy();
   });
 });
+
+describe('CombatView: the screen of a fight', () => {
+  const hero = { ...quickHero({ classId: 'fighter', level: 2, rng: seeded(5) }), id: 'brena' };
+  const fight = () => {
+    const enc = createEncounter([{ monster: getMonster('ogre') }], [hero], dice(1, 20), { battlefield: { terrain: 'forest', seed: 3 } });
+    return { ...enc, turnStarted: null };
+  };
+  const line = (enc, text) => ({ ...enc, log: [...enc.log, { round: 1, kind: 'info', text }] });
+
+  it('a new line of the log scrolls only the log box, never the page', () => {
+    const intoView = vi.spyOn(Element.prototype, 'scrollIntoView');
+    let enc = fight();
+    render(<CombatView encounter={enc} heroes={[hero]} onAction={() => {}} busy={false} />);
+    const log = container.querySelector('[aria-label="Registro del combate"]');
+    const scrolls = [];
+    log.scrollTo = ({ top }) => scrolls.push(top);
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 900 });
+    enc = line(enc, 'El ogro ruge.');
+    act(() => root.render(<CombatView encounter={enc} heroes={[hero]} onAction={() => {}} busy={false} />));
+    expect(scrolls).toEqual([900]);
+    expect(log.textContent).toContain('El ogro ruge.');
+    expect(intoView).not.toHaveBeenCalled();
+    intoView.mockRestore();
+  });
+
+  it('with room, the board, the log and the actions go side by side', () => {
+    let notify = null;
+    const Observer = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class { constructor(cb) { notify = cb; } observe() {} disconnect() {} };
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+    try {
+      render(<CombatView encounter={fight()} heroes={[hero]} onAction={() => {}} busy={false} />);
+      expect(notify).toBeTruthy();
+      // Side by side: the log and the actions share the right-hand column, nothing fixed at the bottom
+      const log = container.querySelector('[aria-label="Registro del combate"]');
+      expect(log.className).toContain('flex-1');
+      expect(log.parentElement.contains(button('Atacar'))).toBe(true);
+      // A small box: one under the other again
+      height.mockReturnValue(300);
+      act(() => notify());
+      expect(container.querySelector('[aria-label="Registro del combate"]').className).toContain('max-h-56');
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+      globalThis.ResizeObserver = Observer;
+    }
+  });
+});
