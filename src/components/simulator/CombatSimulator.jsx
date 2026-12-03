@@ -6,6 +6,7 @@ import CombatView from '../game/CombatView';
 import EncounterBuilder from '../game/EncounterBuilder';
 import HeroTuner from './HeroTuner';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import { useLockPageScroll } from '../../hooks/useLockPageScroll';
 import { getAllCampaigns } from '../../utils/campaignStorage';
 import { PRESET_CHARACTERS } from '../../data/gameData';
 import { CLASSES } from '../../data/srd';
@@ -104,6 +105,8 @@ export default function CombatSimulator({ onClose, initialSnapshot = null, campa
   const [error, setError] = useState('');
 
   useEscapeKey(!builderOpen && phase !== 'fight', onClose);
+  // It covers the whole screen: the page under it must not scroll (nor show its scrollbar)
+  useLockPageScroll();
 
   const reset = () => {
     setBatch(b => ({ ...b, result: null }));
