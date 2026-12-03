@@ -368,11 +368,12 @@ export function cureWithSpell(creature, spellId) {
  *   `options.target` / `options.targetUid`: the creature attacked, so its conditions
  *   give advantage or disadvantage (the caster's own conditions always count).
  *   `options.position`: on a battle map, { adjacent, advantage, disadvantage } (see battlemap.js).
+ *   `options.dodging`: the target took the Dodge action (spell attacks get Disadvantage).
  *   A spell uses the lowest free slot of its level or higher; cast with a higher slot,
  *   damage and healing gain one die per level above (a simplification of each spell's
  *   own "at higher levels" rule). Cantrips gain dice with character level.
  */
-export function castSpell(character, spellId, rollDie, { target = null, targetUid = null, position = null, cureSelf = true } = {}) {
+export function castSpell(character, spellId, rollDie, { target = null, targetUid = null, position = null, cureSelf = true, dodging = false } = {}) {
   const casting = character.spellcasting;
   const entry = casting?.known.find(k => k.id === spellId);
   const spell = getSpell(spellId);
@@ -405,7 +406,7 @@ export function castSpell(character, spellId, rollDie, { target = null, targetUi
   const numbers = spellNumbers(character, entry);
   let attack = null;
   if (spell.kind === 'attack') {
-    const mods = attackModifiers(character, target, { ranged: !TOUCH_SPELLS.includes(spellId), targetUid, adjacent: position ? Boolean(position.adjacent) : null, position });
+    const mods = attackModifiers(character, target, { ranged: !TOUCH_SPELLS.includes(spellId), targetUid, dodging, adjacent: position ? Boolean(position.adjacent) : null, position });
     const d20 = rollD20(rollDie, mods);
     const raw = d20.raw;
     attack = {

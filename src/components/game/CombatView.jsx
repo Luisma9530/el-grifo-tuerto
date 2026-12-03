@@ -137,6 +137,7 @@ function EnemyCard({ enemy, selected, onSelect, isTurn, nameOf, surprised = fals
           )}
           <ConditionBadges creature={enemy} nameOf={nameOf} focusable={false} size="xs" className="mt-1" />
           {surprised && <div className="mt-1"><SurprisedBadge /></div>}
+          {enemy.fleeing && <p className="mt-1 text-[10px] font-semibold text-amber-300">🏃 Huyendo hacia el borde</p>}
         </>
       )}
     </button>

@@ -154,7 +154,7 @@ export function keyMoments(newEntries) {
   newEntries.forEach(entry => {
     if (entry.kind === 'down' && entry.leader) moments.push({ kind: 'leader', text: entry.text });
     if (entry.kind === 'morale' && entry.outcome) {
-      moments.push({ kind: entry.outcome === 'fled' ? 'flee' : 'surrender', text: entry.text });
+      moments.push({ kind: entry.outcome === 'surrendered' ? 'surrender' : 'flee', text: entry.text });
     }
   });
   return moments;

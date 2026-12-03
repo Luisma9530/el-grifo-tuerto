@@ -59,6 +59,16 @@
 // 10 rounds or until it falls). A hero on an edge square can leave the board
 // ({ type: 'leave' }, opportunity attacks as usual): they are out of the fight
 // (`encounter.escaped`), and when nobody else is left standing it ends as a flight.
+//
+// Fleeing on the board: a creature whose morale breaks and runs away (not one that
+// surrenders) stays in the fight with `enemy.fleeing` until it gets out: on its
+// turns it runs for the nearest edge it can reach (Dashing when walking is not
+// enough), provoking opportunity attacks as anyone else, and leaves from an edge
+// square with movement left (then `status: 'fled'`, same XP as before). Struck
+// down on the way it is dead. With no way out it gets as close as it can and
+// Dodges (`encounter.dodging`, Disadvantage on the attacks against it). The ones
+// the human DM plays never break on their own (the DM decides). Without a board
+// it is gone at once, as before.
 
 import { resolveAttack, attackOptions } from './combat';
 import { castSpell, parseDice, spellRows, spellCures, cureWithSpell } from './spellcasting';
@@ -80,7 +90,7 @@ import {
 import {
   createBattleMap, normalizeBattleMap, removeToken, moveToken, placeNextTo, positionOf, distance, movementOptions,
   optionRange, monsterActionRange, monsterReach, attackGeometry, squaresOf, cellKey, hashSeed, inBounds, distanceField,
-  TERRAINS, SQUARE_M, squaresForSize, coverBetween, coverBonus, COVER, onEdge, pathCost, isFree, obstacleAt, tokenAt, footprint
+  TERRAINS, SQUARE_M, squaresForSize, coverBetween, coverBonus, COVER, onEdge, pathCost, isFree, obstacleAt, tokenAt, footprint, extentOf
 } from './battlemap';
 import { normalizeTrap, rollTrap, trapConditionSpec } from './traps';
 import { spellArea, areaCells, creaturesInArea, describeArea, zonesOn, dangerCells, needsAim } from './battleAreas';
@@ -472,6 +482,7 @@ function openingAction(encounter, party, action, rollDie) {
     };
     const outcome = after.status === 'dead' ? `${target.name} cae antes de poder reaccionar`
       : after.status !== 'active' ? `${target.name} ${after.status === 'fled' ? 'huye' : 'se rinde'} antes de que empiece la pelea`
+        : after.fleeing ? `${target.name} huye hacia el borde antes de que empiece la pelea`
         : damage ? `${target.name} empieza el combate herido (${after.hp}/${after.maxHp} PG)` : `${target.name} sale ileso`;
     next = pushLog(next, 'opening', `⚡ Golpe de apertura de ${hero.name} (${used.toLowerCase()}): ${damage ? `${damage} de daño` : 'no hace daño'}; ${outcome}.`, { uid: target.uid });
   }
@@ -689,7 +700,7 @@ function opportunityAttack(encounter, heroes, attackerUid, moverUid, rollDie) {
     const option = meleeOptionOf(hero);
     if (!option || !enemy) return { encounter: next, heroes };
     const geo = attackGeometry(next.map, attackerUid, moverUid, optionRange(option), canAct);
-    const res = resolveAttack(hero, option.id, rollDie, { targetAC: enemy.ac, target: enemy, targetUid: moverUid, position: { ...geo, ranged: false }, single: true });
+    const res = resolveAttack(hero, option.id, rollDie, { targetAC: enemy.ac, target: enemy, targetUid: moverUid, position: { ...geo, ranged: false }, single: true, dodging: isDodging(next, moverUid) });
     if (!res.ok) return { encounter: next, heroes };
     const { attack } = res;
     const r = attack.rolls[0];
@@ -1142,8 +1153,9 @@ function standUp(encounter, heroes, uid) {
 
 /** Start of a creature's turn. */
 function beginTurn(encounter, heroes, uid, rollDie) {
-  // Its Reaction comes back
+  // Its Reaction comes back, and its Dodge ends
   let next = (encounter.reacted || []).includes(uid) ? { ...encounter, reacted: encounter.reacted.filter(u => u !== uid) } : encounter;
+  if (isDodging(next, uid)) next = { ...next, dodging: next.dodging.filter(u => u !== uid) };
   let hs = heroes;
   ({ encounter: next, heroes: hs } = tickAll(next, hs, 'start', uid, rollDie));
   ({ encounter: next, heroes: hs } = standUp(next, hs, uid));
@@ -1188,7 +1200,7 @@ function moraleCheck(encounter, uid, rollDie, reason, flags = ['moraleChecked'])
   // A creature the human DM plays flees or gives up when the DM says so
   if (dmControls(encounter, uid)) return encounter;
   const enemy = encounter.enemies.find(e => e.uid === uid);
-  if (!enemy || enemy.status !== 'active' || !canPanic(enemy) || enemy[flags[0]]) return encounter;
+  if (!enemy || enemy.status !== 'active' || enemy.fleeing || !canPanic(enemy) || enemy[flags[0]]) return encounter;
   const roll = rollDie(20);
   const total = roll + enemySaveBonus(enemy, 'sab');
   let next = updateEnemy(encounter, uid, Object.fromEntries(flags.map(f => [f, true])));
@@ -1196,9 +1208,17 @@ function moraleCheck(encounter, uid, rollDie, reason, flags = ['moraleChecked'])
     return pushLog(next, 'morale', `${enemy.name} ${reason} pero aguanta (moral ${withBonus(roll, total - roll)} = ${total} vs CD ${MORALE_DC}).`);
   }
   const flees = FLEEING_TYPES.includes(enemy.type);
+  // On the board it runs for the edge on its turns (enemyFlees); without one it is gone at once
+  if (flees && next.map && positionOf(next.map, uid)) {
+    next = updateEnemy(next, uid, { fleeing: true, targetUid: null });
+    return pushLog(next, 'morale', `${enemy.name} ${reason} y se viene abajo: huye despavorido hacia el borde del tablero (moral ${total} vs CD ${MORALE_DC}).`, { uid, outcome: 'fleeing' });
+  }
   next = updateEnemy(next, uid, { status: flees ? 'fled' : 'surrendered' });
   return pushLog(next, 'morale', `${enemy.name} ${reason} y se viene abajo: ${flees ? 'huye despavorido' : 'suelta las armas y se rinde'} (moral ${total} vs CD ${MORALE_DC}).`, { uid, outcome: flees ? 'fled' : 'surrendered' });
 }
+
+/** A creature that broke and runs for the edge of the board (still in the fight until it gets out). */
+export const isFleeing = enemy => Boolean(enemy) && enemy.status === 'active' && Boolean(enemy.fleeing);
 
 /** A leader is stronger than every other creature of the encounter, or a named elite. */
 function isLeaderOf(encounter, uid) {
@@ -1226,7 +1246,7 @@ function damageEnemy(encounter, heroes, uid, rawAmount, rollDie, byUid = null) {
     const others = activeEnemies(next);
     if (isLeader) {
       others.forEach(o => { next = moraleCheck(next, o.uid, rollDie, `ve caer a ${enemy.name}`); });
-    } else if (others.length && next.enemies.filter(e => e.status !== 'active').length * 2 > next.enemies.length) {
+    } else if (others.length && next.enemies.filter(e => e.status !== 'active' || e.fleeing).length * 2 > next.enemies.length) {
       // Most of the group is out of the fight: the rest wonder whether it is worth it
       others.forEach(o => { next = moraleCheck(next, o.uid, rollDie, 've caer a la mayoría de los suyos', ['routChecked']); });
     }
@@ -1431,7 +1451,7 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     if (!geo.ok) return { ok: false, error: geo.error };
     const ac = target.ac + coverBonus(geo.cover);
     const shield = coverText(geo.cover);
-    const result = resolveAttack(me(), action.optionId, rollDie, { targetAC: ac, raging: action.raging, target, targetUid: target.uid, position });
+    const result = resolveAttack(me(), action.optionId, rollDie, { targetAC: ac, raging: action.raging, target, targetUid: target.uid, position, dodging: isDodging(next, target.uid) });
     if (!result.ok) return result;
     const { attack } = result;
     const how = describeMode({ mode: attack.mode, advantage: attack.advantage ? attack.advantage.split(', ') : [], disadvantage: attack.disadvantage ? attack.disadvantage.split(', ') : [] });
@@ -1469,7 +1489,7 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     const ac = target ? target.ac + coverBonus(geo.cover) : 0;
     // A spell that ends conditions (Lesser Restoration...) cast on an ally cures the ally, not the caster
     const curesAlly = spellCures(action.spellId) && ally && heroUid(ally) !== uid;
-    const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid, position, cureSelf: !curesAlly });
+    const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid, position, cureSelf: !curesAlly, dodging: Boolean(target) && isDodging(next, target.uid) });
     if (!result.ok) return result;
     const { cast } = result;
     const { spell } = cast;
@@ -2172,6 +2192,88 @@ function enemyMove(encounter, heroes, uid, plan, rollDie) {
   return { ...res, encounter: text ? pushLog(res.encounter, 'move', text, { uid }) : res.encounter };
 }
 
+/** Squares between a spot and the nearest edge of the board (0 on an edge). */
+const edgeGap = (map, c) => Math.min(c.x, c.y, map.size - c.x - extentOf(c), map.size - c.y - extentOf(c));
+
+/**
+ * The turn of a creature that broke (`enemy.fleeing`, see moraleCheck) on the
+ * board: it runs for the nearest edge it can get to (around obstacles and the
+ * heroes, through its allies), Dashing when walking is not enough, and gets out
+ * of the fight from an edge square with movement left (as a hero leaves:
+ * `status: 'fled'`, same XP as before). Leaving a hero's reach, on the way or
+ * out of the board, provokes the usual opportunity attacks; struck down, it is
+ * dead. With no way out it gets as close to an edge as it can and Dodges.
+ */
+function enemyFlees(encounter, heroes, uid, rollDie) {
+  let next = encounter;
+  let hs = heroes;
+  const enemy = next.enemies.find(e => e.uid === uid);
+  const speed = speedZeroReason(enemy) ? 0 : enemySpeedSquares(enemy);
+  const threats = heroThreats(next, hs, uid);
+  const canAct = canActIn(next, hs);
+  const here = positionOf(next.map, uid);
+  const dodge = why => pushLog({ ...next, dodging: [...new Set([...(next.dodging || []), uid])] }, 'tactic',
+    `🛡️ ${enemy.name} ${why} y se pone a la defensiva: los ataques que reciba tendrán desventaja hasta su próximo turno.`, { uid });
+  if (!speed) return { encounter: dodge('no puede moverse para huir'), heroes: hs };
+
+  // Every spot it could reach this turn or later, by the way with the fewest opportunity attacks
+  const far = movementOptions(next.map, uid, { steps: next.map.size * next.map.size * 2, threats, canPass: u => !canAct(u) });
+  const exits = [...far.values()].filter(o => onEdge(next.map, o.cell));
+  // Out this turn (movement left on the edge) first, then the fewest attacks, then the shortest
+  const rank = o => [o.steps < speed * 2 ? 0 : 1, o.provokes.length, o.steps];
+  const best = exits.sort((a, b) => {
+    const [ra, rb] = [rank(a), rank(b)];
+    return ra[0] - rb[0] || ra[1] - rb[1] || ra[2] - rb[2];
+  })[0];
+
+  if (!best) {
+    // Cornered: as close to an edge as it can walk, then Dodge
+    const near = [...movementOptions(next.map, uid, { steps: speed, threats, canPass: u => !canAct(u) }).values()]
+      .sort((a, b) => edgeGap(next.map, a.cell) - edgeGap(next.map, b.cell) || a.provokes.length - b.provokes.length || a.steps - b.steps)[0];
+    if (near && near.steps && edgeGap(next.map, near.cell) < edgeGap(next.map, here)) {
+      let walked;
+      ({ encounter: next, heroes: hs, walked } = walkPath(next, hs, uid, near.path, threats, rollDie));
+      if (!isFleeing(next.enemies.find(e => e.uid === uid))) return { encounter: next, heroes: hs };
+      if (walked) next = pushLog(next, 'move', `🏃 ${enemy.name} intenta huir hacia el borde, pero no encuentra salida (${metres(walked)}).`, { uid });
+    }
+    if (!stillMoving(next, hs, uid) || next.status !== 'active') return { encounter: next, heroes: hs };
+    return { encounter: dodge('está acorralado'), heroes: hs };
+  }
+
+  // Walk (Dashing if it needs to) as far along the way out as this turn allows
+  const dashed = best.steps >= speed;
+  const budget = dashed ? speed * 2 : speed;
+  let path = best.path;
+  while (path.length > 1 && (pathCost(next.map, path) > budget || !isFree(next.map, path[path.length - 1], uid))) path = path.slice(0, -1);
+  let walked = 0;
+  if (path.length > 1) {
+    ({ encounter: next, heroes: hs, walked } = walkPath(next, hs, uid, path, threats, rollDie));
+    // Struck down (or held) on the way: its flight ends there
+    if (!isFleeing(next.enemies.find(e => e.uid === uid))) return { encounter: next, heroes: hs };
+    if (walked) {
+      next = pushLog(next, 'move', `🏃 ${enemy.name} huye hacia el borde${dashed ? ' corriendo' : ''} (${metres(walked)}).`, { uid, dash: dashed });
+    }
+    if (!stillMoving(next, hs, uid) || next.status !== 'active') return { encounter: next, heroes: hs };
+  }
+  const at = positionOf(next.map, uid);
+  const left = budget - pathCost(encounter.map, path.slice(0, walked + 1));
+  if (!onEdge(next.map, at) || left < 1 || walked < path.length - 1) return { encounter: next, heroes: hs };
+
+  // Out of the board: it leaves the reach of every hero around it
+  const around = heroThreats(next, hs, uid).filter(t => distance(at, t.cell) <= t.reach);
+  for (const t of around) {
+    if (!canActIn(next, hs)(t.uid)) continue;
+    ({ encounter: next, heroes: hs } = opportunityAttack(next, hs, t.uid, uid, rollDie));
+    if (!isFleeing(next.enemies.find(e => e.uid === uid))) return { encounter: next, heroes: hs };
+    if (!stillMoving(next, hs, uid) || next.status !== 'active') {
+      return { encounter: pushLog(next, 'info', `${enemy.name} no consigue salir del tablero.`, { uid }), heroes: hs };
+    }
+  }
+  next = updateEnemy(next, uid, { status: 'fled', fleeing: false });
+  next = pushLog(next, 'flee', `🏃 ${enemy.name} sale por el borde del tablero y escapa del combate.`, { uid, outcome: 'fled' });
+  return cleanupSources(next, hs);
+}
+
 /**
  * A creature's turn on the battle map: its spells or attacks against `targetUid`
  * after moving where its style wants (enemyTactics.planEnemyMove): melee creatures
@@ -2305,6 +2407,8 @@ function enemyPlays(encounter, heroes, uid, rollDie) {
     next = pushLog(next, 'info', `${enemy.name} ${holdsBack}.`);
   } else if (held) {
     ({ encounter: next, heroes: hs } = enemyEscape(next, hs, enemy, held, rollDie));
+  } else if (isFleeing(enemy) && next.map && positionOf(next.map, uid)) {
+    ({ encounter: next, heroes: hs } = enemyFlees(next, hs, uid, rollDie));
   } else {
     let targetUid;
     ({ encounter: next, targetUid } = chooseTarget(next, hs, enemy, rollDie));
@@ -2762,6 +2866,8 @@ export function setDmControl(encounter, party, uid, byDm, rollDie) {
   if (!enemy || enemy.status !== 'active') return { ok: false, error: 'Esa criatura ya no está en el combate.' };
   const list = (encounter.dmControlled || []).filter(u => u !== uid);
   let next = { ...encounter, dmControlled: byDm ? [...list, uid] : list };
+  // In the DM's hands a creature that broke no longer runs on its own: the DM decides
+  if (byDm && enemy.fleeing) next = updateEnemy(next, uid, { fleeing: false });
   let hs = heroes;
   if (!byDm && dmTurnUid(encounter) === uid) {
     const move = encounter.move;
