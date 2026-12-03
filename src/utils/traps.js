@@ -18,9 +18,11 @@
 //    and the rest until the target passes the save at the end of its turns (at
 //    most TRAP_CONDITION_ROUNDS). Out of a fight only the lasting ones count
 //    (poisoned, blinded, frightened, deafened: until a short rest); prone and
-//    restrained pass at once and are only told.
-//  - Hidden traps on the battle map (encounter.traps, see encounter.js): only a
-//    hero who steps on the square springs them; the enemies know where they are.
+//    restrained pass at once and are only told. They are plain conditions, so a
+//    spell that ends them (Lesser Restoration on oneself or on an ally it touches,
+//    see spellcasting.cureWithSpell) or a DM adjustment removes them too.
+//  - Hidden traps on the battle map (encounter.traps, see encounter.js): any
+//    creature that steps on the square springs them, heroes and enemies alike.
 //
 // Pure functions; dice come from a `rollDie(sides)` callback.
 
@@ -119,7 +121,7 @@ export function describeTrap(trap) {
 export function trapConditionSpec(trap) {
   if (!trap?.condition) return null;
   if (trap.condition === 'derribado') return { id: 'derribado' };
-  if (trap.condition === 'apresado') return { id: 'apresado', duration: { escape: trap.dc } };
+  if (trap.condition === 'apresado') return { id: 'apresado', duration: { escape: trap.dc }, keepsWithoutSource: true };
   return { id: trap.condition, duration: { save: { ability: trap.save || 'con', dc: trap.dc }, maxRounds: TRAP_CONDITION_ROUNDS } };
 }
 

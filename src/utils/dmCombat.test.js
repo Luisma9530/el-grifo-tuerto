@@ -12,7 +12,8 @@ import { normalizeTrap, searchTraps, saveCustomEvent, cleanDamage, describeTrap,
 import { buildCharacter, emptyDraft, sanitizeDraft } from './characterBuilder';
 import { getMonster } from './bestiary';
 import { positionOf } from './battlemap';
-import { hasCondition } from './conditions';
+import { hasCondition, addCondition, createCondition } from './conditions';
+import { castSpell, cureWithSpell } from './spellcasting';
 import { normalizeDmTable } from './dmTable';
 
 const dice = (...values) => {
@@ -31,6 +32,7 @@ const fighter = (name, id, patch = {}) => ({
 });
 
 const m = id => getMonster(id);
+const withPoison = hero => addCondition(hero, createCondition({ id: 'envenenado', duration: { rest: 'short' } }, { targetUid: hero.id })).creature;
 const texts = enc => enc.log.map(e => e.text).join('\n');
 
 /** A fight on a hand-made open 12×12 board; `turn`: whose turn it is. */
@@ -242,6 +244,123 @@ describe('hidden traps on the board', () => {
     expect(res.ok).toBe(true);
     expect(res.heroes.find(h => h.id === 'a').hp).toBe(a.hp);
     expect(res.heroes.find(h => h.id === 'b').hp).toBe(b.hp - 3);
+  });
+});
+
+describe('creatures on hidden traps', () => {
+  /** A row of hidden traps across the board: nobody walks from top to bottom without stepping on one. */
+  const trapRow = (enc, trap, y = 5) => Array.from({ length: 12 }, (_, x) => x).reduce((e, x) => placeTrap(e, { x, y }, trap).encounter, enc);
+
+  it('a creature of the AI walking to a hero steps on one: it stops there and suffers it', () => {
+    const hero = fighter('Brega', 'a', { hp: 200, maxHp: 200 });
+    const net = { name: 'Red con pesas', save: 'des', dc: 30, damage: '', condition: 'apresado' };
+    const enc = trapRow(onBoard([{ monster: m('wolf') }], [hero], { a: [5, 10], 'wolf-1': [5, 1] }, { turn: 'a' }), net);
+    const res = playerAction(enc, [hero], { type: 'endTurn' }, dice(10));
+    expect(res.ok).toBe(true);
+    expect(texts(res.encounter)).toContain('¡Trampa! Lobo');
+    expect(positionOf(res.encounter.map, 'wolf-1').y).toBe(5);
+    const goblin = res.encounter.enemies[0];
+    expect(hasCondition(goblin, 'apresado')).toBe(true);
+    expect(res.encounter.traps.filter(t => t.sprung)).toHaveLength(1);
+    // Its next turn it spends trying to break free (DC 30: it stays caught)
+    const again = playerAction(res.encounter, res.heroes, { type: 'endTurn' }, dice(20));
+    expect(texts(again.encounter)).toContain('Lobo intenta liberarse');
+    expect(texts(again.encounter)).toContain('sigue atrapado');
+    expect(again.heroes[0].hp).toBe(200);
+  });
+
+  it('a trap can kill a creature, and the last one falling wins the fight', () => {
+    const hero = fighter('Brega', 'a');
+    const spikes = { name: 'Foso con estacas', save: 'des', dc: 30, damage: '4d6', damageType: 'perforante' };
+    const enc = trapRow(onBoard([{ monster: m('wolf') }], [hero], { a: [5, 10], 'wolf-1': [5, 1] }, { turn: 'a' }), spikes);
+    const res = playerAction(enc, [hero], { type: 'endTurn' }, dice(5));
+    expect(res.encounter.enemies[0].status).toBe('dead');
+    expect(res.encounter.status).toBe('victory');
+    expect(res.heroes[0].hp).toBe(hero.hp);
+  });
+
+  it('a creature the DM moves onto a trap springs it too', () => {
+    const hero = fighter('Brega', 'a');
+    const pit = { name: 'Foso oculto', save: 'des', dc: 30, damage: '1d6', damageType: 'contundente', condition: 'derribado' };
+    let enc = onBoard([{ monster: m('goblinWarrior') }], [hero], { a: [5, 10], 'goblinWarrior-1': [5, 2] }, { turn: 'a', dm: ['goblinWarrior-1'] });
+    enc = placeTrap(enc, { x: 5, y: 6 }, pit).encounter;
+    const ended = playerAction(enc, [hero], { type: 'endTurn' }, dice(10));
+    const res = dmEnemyAction(ended.encounter, ended.heroes, { type: 'move', to: { x: 5, y: 6 } }, dice(3));
+    expect(res.ok).toBe(true);
+    expect(positionOf(res.encounter.map, 'goblinWarrior-1')).toEqual({ x: 5, y: 6 });
+    expect(res.encounter.enemies[0].hp).toBe(7);
+    expect(hasCondition(res.encounter.enemies[0], 'derribado')).toBe(true);
+    expect(dmTurnUid(res.encounter)).toBe('goblinWarrior-1');
+  });
+
+  it('a creature of the DM caught in a net breaks free with its action', () => {
+    const hero = fighter('Brega', 'a');
+    const net = { name: 'Red con pesas', save: 'des', dc: 10, damage: '', condition: 'apresado' };
+    let enc = onBoard([{ monster: m('goblinWarrior') }], [hero], { a: [5, 10], 'goblinWarrior-1': [5, 2] }, { turn: 'a', dm: ['goblinWarrior-1'] });
+    enc = placeTrap(enc, { x: 5, y: 3 }, net).encounter;
+    const ended = playerAction(enc, [hero], { type: 'endTurn' }, dice(10));
+    let res = dmEnemyAction(ended.encounter, ended.heroes, { type: 'move', to: { x: 5, y: 3 } }, dice(1));
+    expect(hasCondition(res.encounter.enemies[0], 'apresado')).toBe(true);
+    expect(dmEnemyChoices(res.encounter, res.heroes).held).toEqual({ id: 'apresado', dc: 10 });
+    expect(texts(res.encounter)).not.toContain('quien lo sujeta');
+    res = dmEnemyAction(res.encounter, res.heroes, { type: 'escape' }, dice(15));
+    expect(res.ok).toBe(true);
+    expect(hasCondition(res.encounter.enemies[0], 'apresado')).toBe(false);
+    expect(res.encounter.actionUsed).toBe(true);
+    expect(dmEnemyAction(res.encounter, res.heroes, { type: 'escape' }, dice(15)).ok).toBe(false);
+  });
+
+  it('a big creature springs a trap under any of its squares', () => {
+    const hero = fighter('Brega', 'a', { hp: 200, maxHp: 200 });
+    const pit = { name: 'Foso oculto', save: 'des', dc: 30, damage: '1d6', damageType: 'contundente' };
+    let enc = onBoard([{ monster: m('ogre') }], [hero], { a: [5, 10], 'ogre-1': [5, 2] }, { turn: 'a', dm: ['ogre-1'] });
+    enc = { ...enc, map: { ...enc.map, tokens: { ...enc.map.tokens, 'ogre-1': { ...enc.map.tokens['ogre-1'], size: 2 } } } };
+    enc = placeTrap(enc, { x: 6, y: 5 }, pit).encounter;
+    const ended = playerAction(enc, [hero], { type: 'endTurn' }, dice(10));
+    const res = dmEnemyAction(ended.encounter, ended.heroes, { type: 'move', to: { x: 5, y: 4 } }, dice(3));
+    expect(res.ok).toBe(true);
+    expect(texts(res.encounter)).toContain('¡Trampa!');
+    expect(positionOf(res.encounter.map, 'ogre-1')).toMatchObject({ x: 5, y: 4 });
+  });
+});
+
+describe('curing a trap condition on an ally', () => {
+  const cleric = (id, patch = {}) => {
+    const base = fighter('Sela', id, patch);
+    return {
+      ...base,
+      spellcasting: {
+        ability: 'sab', known: [{ id: 'lesserRestoration', ability: 'sab', prepared: true }],
+        slots: { recovery: 'long', levels: { 1: { max: 2, used: 0 }, 2: { max: 2, used: 0 } } }
+      }
+    };
+  };
+
+  it('Lesser Restoration on an ally next to them ends the poison of a trap; too far, refused', () => {
+    const gas = { name: 'Gas venenoso', save: 'con', dc: 30, damage: '', condition: 'envenenado' };
+    const a = cleric('a');
+    const b = fighter('Nala', 'b');
+    const enc = onBoard([{ monster: m('goblinWarrior') }], [a, b], { a: [5, 10], b: [6, 10], 'goblinWarrior-1': [5, 1] }, { turn: 'a' });
+    const hit = trapOnHeroes(enc, [a, b], gas, ['a', 'b'], dice(2));
+    expect(hasCondition(hit.heroes[1], 'envenenado')).toBe(true);
+    const res = playerAction(hit.encounter, hit.heroes, { type: 'spell', spellId: 'lesserRestoration', targetUid: 'b' }, dice(10));
+    expect(res.ok).toBe(true);
+    expect(hasCondition(res.heroes.find(h => h.id === 'b'), 'envenenado')).toBe(false);
+    expect(hasCondition(res.heroes.find(h => h.id === 'a'), 'envenenado')).toBe(true);
+    expect(texts(res.encounter)).toContain('Nala se libra de: Envenenado');
+
+    const far = { ...hit.encounter, map: { ...hit.encounter.map, tokens: { ...hit.encounter.map.tokens, b: { x: 9, y: 10, side: 'hero' } } } };
+    expect(playerAction(far, hit.heroes, { type: 'spell', spellId: 'lesserRestoration', targetUid: 'b' }, dice(10)).ok).toBe(false);
+  });
+
+  it('out of a fight it cures the member named, not the caster', () => {
+    const a = withPoison(cleric('a'));
+    const b = withPoison(fighter('Nala', 'b'));
+    const cast = castSpell(a, 'lesserRestoration', dice(10), { cureSelf: false });
+    expect(hasCondition(cast.character, 'envenenado')).toBe(true);
+    const { creature, cured } = cureWithSpell(b, 'lesserRestoration');
+    expect(cured).toEqual(['Envenenado']);
+    expect(hasCondition(creature, 'envenenado')).toBe(false);
   });
 });
 

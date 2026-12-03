@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FlaskConical, Footprints, Shield, Skull, Swords, Wand2, Heart, Flag, Hand, Unlock, Brain, Zap, Wind, Undo2 } from 'lucide-react';
 import { attackOptions, damageLabel, rageBonus } from '../../utils/combat';
-import { spellRows, spellSummary } from '../../utils/spellcasting';
+import { spellRows, spellSummary, spellCures } from '../../utils/spellcasting';
 import { formatModifier } from '../../utils/characterBuilder';
 import { activeEnemies, isPlayerTurn, escapableCondition, escapeBonus, currentHeroUid, concentrationOf, openingPending, OFFENSIVE_KINDS, mapChoices, areaSpellOf, areaPreview } from '../../utils/encounter';
 import { rangeCells, describeArea, needsAim } from '../../utils/battleAreas';
@@ -408,7 +408,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
 
             {group && (tab === 'spells' || tab === 'other') && (
               <div className="mb-2 flex flex-wrap items-center gap-1 text-[10px]" role="radiogroup" aria-label="Sobre quién usar pociones y curaciones">
-                <span className="text-stone-500">Pociones y curaciones sobre:</span>
+                <span className="text-stone-500">Pociones, curaciones y restablecimientos sobre:</span>
                 {heroes.map(h => {
                   const self = h.id === character.id;
                   const on = self ? !ally : ally?.id === h.id;
@@ -449,7 +449,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   {spells.map(spell => (
                     <button key={spell.id} disabled={!canAct || (['attack', 'save', 'auto'].includes(spell.kind) && !targetUid && !areaOf(spell))}
-                      onClick={() => (areaOf(spell) ? startAim(spell) : (spell.kind === 'heal' ? actOnAlly : act)({ type: 'spell', spellId: spell.id }))}
+                      onClick={() => (areaOf(spell) ? startAim(spell) : (spell.kind === 'heal' || spellCures(spell.id) ? actOnAlly : act)({ type: 'spell', spellId: spell.id }))}
                       className={`text-left p-2 rounded-lg bg-[#17121f] border hover:border-purple-500/60 disabled:opacity-40 ${suggested('spell', spell.id) ? 'border-yellow-500/70 ring-1 ring-yellow-500/40' : 'border-stone-800'}`}>
                       <span className="block text-xs font-semibold text-purple-100">{spell.name} <span className="text-stone-500 font-normal">· {spell.level === 0 ? 'truco' : `nivel ${spell.level}`}</span></span>
                       <span className="block text-[10px] font-mono text-stone-400">{spellSummary(spell)}{areaOf(spell) ? ` · ${describeArea(areaOf(spell))}` : ''}</span>

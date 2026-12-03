@@ -16,7 +16,7 @@
 //   types    creature types it can affect (Hold Person: humanoids)
 //   immuneTypes  creature types that succeed automatically
 //   saveAdvantage  the target saves with advantage (Charm Person when fighting the hero)
-//   cures    conditions it removes from the hero ({ ids, count, exhaustion })
+//   cures    conditions it removes from the caster, or from the ally it is cast on ({ ids, count, exhaustion })
 // Concentration comes from the spell itself (spells.js): if the hero loses it, the
 // conditions end. Durations of 1 minute are 10 turns (maxRounds).
 

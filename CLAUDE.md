@@ -137,10 +137,12 @@ Los números de línea son orientativos: confírmalos con grep.
   acción del bloque o Ataque múltiple, Correr, Retirada, terminar); devolverla en su turno sin haber hecho nada la deja actuar
   a la IA, si ya actuó termina el turno. Las que lleva el DM no hacen chequeos de moral. A mitad de combate: refuerzos (con su
   iniciativa; el turno en curso se conserva), quitar una criatura (sin PX), retocar sus PG, recolocarla y terminar el combate
-  (victoria: el resto se retira y cuenta su PX; o el grupo se retira). Trampas ocultas: solo los héroes las pisan, se paran
-  en la casilla y queda a la vista ya saltada. Trampas y eventos (catálogo editable o personalizados guardados en la campaña)
+  (victoria: el resto se retira y cuenta su PX; o el grupo se retira). Trampas ocultas: las pisan héroes y criaturas (la IA no
+  las evita; las del DM, donde él las mueva), se paran en la casilla y queda a la vista ya saltada; un apresado se libera con
+  su acción («Liberarse» para las del DM). Trampas y eventos (catálogo editable o personalizados guardados en la campaña)
   a uno o varios personajes con su salvación, en combate o fuera (fuera, solo duran los estados envenenado, cegado, asustado
-  y ensordecido, hasta un descanso corto). Los jugadores no ven los PG de las criaturas (solo «Ileso»…«A punto de caer»), ni
+  y ensordecido, hasta un descanso corto; un conjuro que los cure, como Restablecimiento Menor, también los quita, al lanzador
+  o al aliado elegido, en combate tocándolo). Los jugadores no ven los PG de las criaturas (solo «Ileso»…«A punto de caer»), ni
   las trampas ocultas, ni quién lleva cada criatura (`publicFight`). Tiradas pedidas, secretas y retoques se pueden hacer
   también con un combate abierto. Al ganar, el DM elige quién se lleva los objetos del botín.
 - **DM humano, acciones de los jugadores:** como el DM no tiene personaje, cada jugador compra y vende

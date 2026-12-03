@@ -7,7 +7,7 @@ import WorldMapPanel from './game/WorldMapPanel';
 import { MobileTabBar, SideColumn } from './game/GameLayout';
 import { PRESET_WORLDS, PRESET_CHARACTERS } from '../data/gameData';
 import { generateDMResponse, rollDie, getStoredGeminiKeys, getModifierNumber } from '../utils/gameEngine';
-import { castSpell, describeCast } from '../utils/spellcasting';
+import { castSpell, describeCast, spellCures, cureWithSpell } from '../utils/spellcasting';
 import { opponentFromText, targetAC, rollTargetSave } from '../utils/checks';
 import {
   saveCampaign,
@@ -1210,7 +1210,10 @@ export default function TavernApp({
     if (!character || locked('spell') || busy()) return;
     if (blockedByConditions(character, pushSystemMessage)) return;
 
-    const result = castSpell(character, spellId, sides => rollDie(sides, { silent: true }));
+    // A spell that ends conditions (Lesser Restoration...) cast on another member cures them, not the caster
+    const named = spellCures(spellId) && target.trim() ? findMemberByName(sceneParty(character.id), target) : null;
+    const curedMember = named && named.id !== character.id ? named : null;
+    const result = castSpell(character, spellId, sides => rollDie(sides, { silent: true }), { cureSelf: !curedMember });
     if (!result.ok) {
       pushSystemMessage(`✨ ${result.error}`);
       return;
@@ -1273,6 +1276,11 @@ export default function TavernApp({
         setCharacter(sheet);
       }
       if (cast.cured?.length) pushSystemMessage(`✨ ${character.name} se libra de: ${cast.cured.join(', ')}.`);
+      if (curedMember) {
+        const { cured } = cureWithSpell(curedMember, spellId);
+        if (cured.length) setParty(p => inScope(p, character.id, s => updateMember(s, curedMember.id, a => cureWithSpell(a, spellId).creature)));
+        pushSystemMessage(cured.length ? `✨ ${curedMember.name} se libra de: ${cured.join(', ')}.` : `✨ ${curedMember.name} no tiene nada que ${spell.name} pueda curar.`);
+      }
       if (lane === laneOf()) setMobileTab('story');
       setLaneFlag(lane, 'rolling', false);
       handleSendAction(describeCast(castForDuncan, { target, dc: SPELL_ATTACK_DC, against: acLabel }), {

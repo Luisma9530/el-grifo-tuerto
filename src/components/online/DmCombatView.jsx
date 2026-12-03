@@ -111,6 +111,9 @@ export default function DmCombatView({ encounter, heroes, world, ops, events = [
           <div className="flex flex-wrap gap-1">
             <button type="button" disabled={choices.actionUsed} onClick={() => run(ops.act({ type: 'dash' }))} className={`${button} border-emerald-800 text-emerald-200`}><Wind className="w-3 h-3 inline mr-0.5" />Correr</button>
             <button type="button" disabled={choices.actionUsed || choices.disengaged} onClick={() => run(ops.act({ type: 'disengage' }))} className={`${button} border-teal-800 text-teal-200`}><Undo2 className="w-3 h-3 inline mr-0.5" />Retirada</button>
+            {choices.held && (
+              <button type="button" disabled={choices.actionUsed} onClick={() => run(ops.act({ type: 'escape' }))} title={`Prueba de Fuerza o Destreza contra CD ${choices.held.dc}`} className={`${button} border-orange-800 text-orange-200`}>Liberarse (CD {choices.held.dc})</button>
+            )}
             <button type="button" onClick={() => run(ops.act({ type: 'endTurn' }))} className={`${button} bg-amber-600 border-amber-500 text-stone-950`}>Terminar su turno</button>
           </div>
         </div>

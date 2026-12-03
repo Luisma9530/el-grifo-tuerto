@@ -61,7 +61,7 @@
 // (`encounter.escaped`), and when nobody else is left standing it ends as a flight.
 
 import { resolveAttack, attackOptions } from './combat';
-import { castSpell, parseDice, spellRows } from './spellcasting';
+import { castSpell, parseDice, spellRows, spellCures, cureWithSpell } from './spellcasting';
 import { drinkPotion, healingDice } from './items';
 import { setHands, describeHands, fleeDC, setLimbStatus, normalizeEquipment, limbWithArticle, limbStatusLabel, LIMB_IDS, speedInMetres } from './equipment';
 import { skillModifier } from './characterBuilder';
@@ -739,8 +739,8 @@ function walkPath(encounter, heroes, uid, path, threats, rollDie) {
       ({ encounter: next, heroes: hs } = zoneEnter(next, hs, uid, path[i], path[i + 1], rollDie));
       if (!stillMoving(next, hs, uid) || next.status !== 'active') return { encounter: next, heroes: hs, walked: i + 1 };
     }
-    // A hero steps on a hidden trap of the DM: it springs and the hero stops there
-    const trap = isHeroUid(hs, uid) ? hiddenTrapOn(next, path[i + 1]) : null;
+    // A hero or a creature steps on a hidden trap of the DM: it springs and the mover stops there
+    const trap = trapUnder(next, uid, path[i + 1]);
     if (trap) {
       next = { ...next, map: moveToken(next.map, uid, path[i + 1]) };
       ({ encounter: next, heroes: hs } = springTrap(next, hs, uid, trap, rollDie));
@@ -1466,7 +1466,9 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
       return { ok: false, error: `Este conjuro se lanza tocando: para curar a ${ally.name} tienes que estar a su lado. Acércate primero.` };
     }
     const ac = target ? target.ac + coverBonus(geo.cover) : 0;
-    const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid, position });
+    // A spell that ends conditions (Lesser Restoration...) cast on an ally cures the ally, not the caster
+    const curesAlly = spellCures(action.spellId) && ally && heroUid(ally) !== uid;
+    const result = castSpell(me(), action.spellId, rollDie, { target, targetUid: target?.uid, position, cureSelf: !curesAlly });
     if (!result.ok) return result;
     const { cast } = result;
     const { spell } = cast;
@@ -1485,7 +1487,7 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
     const token = spell.concentration ? `conc-${spell.id}-${next.round}-${next.log.length}` : null;
     let applied = [];
     const dmgDice = cast.damage?.dice.map(value => ({ sides: cast.damage.sides, value })) || [];
-    const prefix = `${me().name} lanza ${spell.name}${target && needsTarget ? ` sobre ${target.name}` : healsAlly ? ` sobre ${ally.name}` : ''}`;
+    const prefix = `${me().name} lanza ${spell.name}${target && needsTarget ? ` sobre ${target.name}` : healsAlly || curesAlly ? ` sobre ${ally.name}` : ''}`;
 
     if (spell.kind === 'attack') {
       const { raw, total, isNat20, isNat1 } = cast.attack;
@@ -1544,6 +1546,15 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
       ({ encounter: next, heroes: hs, applied } = applySpecs(next, hs, uid, effects.self, { sourceUid: null, actorUid: uid, concentration: token, rollDie }));
     }
     if (cast.cured?.length) next = pushLog(next, 'conditionEnd', `${me().name} se libra de: ${cast.cured.join(', ')}.`, { change: 'end' });
+    if (curesAlly) {
+      const { creature, cured } = cureWithSpell(heroOf(hs, heroUid(ally)), spell.id);
+      if (cured.length) {
+        ({ encounter: next, heroes: hs } = putCreature(next, hs, heroUid(ally), creature));
+        next = pushLog(next, 'conditionEnd', `${ally.name} se libra de: ${cured.join(', ')}.`, { change: 'end' });
+      } else {
+        next = pushLog(next, 'info', `${ally.name} no tiene nada que ${spell.name} pueda curar.`);
+      }
+    }
     if (token && applied.length) next = setConcentration(next, uid, { spellId: spell.id, name: spell.name, token });
   } else if (action.type === 'potion') {
     if (ally && heroUid(ally) !== uid) {
@@ -2281,7 +2292,8 @@ function enemyPlays(encounter, heroes, uid, rollDie) {
 
   const lost = lostTurnReason(enemy);
   const holdsBack = enemyHoldsBack(enemy);
-  const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape' && (isHeroUid(hs, c.sourceUid) || c.sourceUid === PLAYER));
+  // Held by a hero or by a trap (no source): it spends its action breaking free
+  const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape' && (!c.sourceUid || isHeroUid(hs, c.sourceUid) || c.sourceUid === PLAYER));
   if (enemy.skipTurns > 0) {
     // Encounters saved before conditions existed
     next = updateEnemy(next, uid, { skipTurns: enemy.skipTurns - 1 });
@@ -2451,7 +2463,9 @@ export function describeEncounterResult(encounter, party) {
 // begins as any other (durations, standing up, its Reaction, recharge rolls; a
 // creature that can't act loses it) and waits with `encounter.move` (its movement)
 // and `actionUsed` until the DM moves it, uses one of its actions or ends the turn
-// (dmEnemyAction). Only heroes spring the hidden traps: the creatures know where they are.
+// (dmEnemyAction). Any creature that steps on a hidden trap springs it, heroes and
+// enemies alike (the AI doesn't know where they are, a creature of the DM walks
+// where the DM moves it): it stops there and suffers it (its save, damage, condition).
 
 /** The DM plays this creature. */
 export const dmControls = (encounter, uid) => (encounter?.dmControlled || []).includes(uid);
@@ -2525,7 +2539,11 @@ export function dmEnemyChoices(encounter, party) {
     if (multi.length > 1 && multi.some(id => ids.includes(id))) ids.unshift('multi');
     inReach[h] = ids;
   });
-  return { uid, left, cells, actionUsed: Boolean(encounter.actionUsed), dashed: Boolean(move.dashed), disengaged: Boolean(move.disengaged), actions, inReach };
+  const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape');
+  return {
+    uid, left, cells, actionUsed: Boolean(encounter.actionUsed), dashed: Boolean(move.dashed), disengaged: Boolean(move.disengaged), actions, inReach,
+    held: held ? { id: held.id, dc: held.duration.dc } : null
+  };
 }
 
 /**
@@ -2556,10 +2574,10 @@ function passDmTurn(encounter, heroes, uid, rollDie, { finish = true } = {}) {
 
 /**
  * The DM plays the creature whose turn it is.
- * @param action  { type: 'move', to } | { type: 'dash' } | { type: 'disengage' }
+ * @param action  { type: 'move', to } | { type: 'dash' } | { type: 'disengage' } | { type: 'escape' }
  *              | { type: 'attack', actionId: id | 'multi', targetUid } | { type: 'endTurn' }
  *   move: free (its speed; difficult terrain counts twice; leaving a hero's reach provokes)
- *   dash / disengage / attack: its action of the turn (one per turn)
+ *   dash / disengage / escape (break free of a grapple or a trap) / attack: its action of the turn (one per turn)
  * @returns {{ ok: false, error } | { ok: true, encounter, heroes, character }}
  */
 export function dmEnemyAction(encounter, party, action, rollDie) {
@@ -2604,6 +2622,12 @@ export function dmEnemyAction(encounter, party, action, rollDie) {
     } else {
       next = pushLog({ ...next, actionUsed: true, move: { ...move, disengaged: true } }, 'info', `${enemy.name} se retira con cuidado: este turno no provoca ataques de oportunidad.`, { uid });
     }
+  } else if (action?.type === 'escape') {
+    if (next.actionUsed) return { ok: false, error: `${enemy.name} ya ha usado su acción este turno.` };
+    const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape');
+    if (!held) return { ok: false, error: `${enemy.name} no está atrapado.` };
+    ({ encounter: next, heroes: hs } = enemyEscape(next, hs, enemy, held, rollDie));
+    next = { ...next, actionUsed: true };
   } else if (action?.type === 'attack') {
     if (next.actionUsed) return { ok: false, error: `${enemy.name} ya ha usado su acción este turno.` };
     const target = heroOf(hs, action.targetUid);
@@ -2801,6 +2825,17 @@ export function endFightByDm(encounter, outcome) {
 /** The hidden (not sprung) trap on a square, or null. */
 export const hiddenTrapOn = (encounter, cell) => (cell ? (encounter?.traps || []).find(t => !t.sprung && t.x === cell.x && t.y === cell.y) || null : null);
 
+/** The hidden trap under any square a creature would fill standing on `cell` (big creatures fill several). */
+function trapUnder(encounter, uid, cell) {
+  if (!cell || !(encounter.traps || []).some(t => !t.sprung)) return null;
+  const size = positionOf(encounter.map, uid)?.size;
+  for (const c of footprint(size ? { ...cell, size } : cell)) {
+    const trap = hiddenTrapOn(encounter, c);
+    if (trap) return trap;
+  }
+  return null;
+}
+
 /**
  * The DM hides a trap on a free square (no obstacle, no creature, no other trap).
  * @returns {{ ok: true, encounter, trap } | { ok: false, error }}
@@ -2819,24 +2854,29 @@ export function placeTrap(encounter, cell, trapData) {
 
 export const removeTrap = (encounter, trapId) => ({ ...encounter, traps: (encounter.traps || []).filter(t => t.id !== trapId) });
 
-/** A trap (or event) hits a hero of the fight: their save, the damage, the condition. */
+/** A trap (or event) hits a creature of the fight (a hero or an enemy): its save, the damage, the condition. */
 function trapHits(encounter, heroes, uid, trap, rollDie, intro) {
-  const hero = heroOf(heroes, uid);
-  if (!hero) return { encounter, heroes };
+  const isHero = isHeroUid(heroes, uid);
+  const creature = creatureOf(encounter, heroes, uid);
+  if (!creature || (!isHero && creature.status !== 'active')) return { encounter, heroes };
   const t = normalizeTrap(trap);
-  const result = rollTrap(hero, t, t.save ? playerSaveBonus(hero, t.save) : 0, rollDie);
-  let next = pushLog(encounter, result.amount > 0 || result.conditionApplies ? 'trap' : 'miss', `${intro}${hero.name}: ${result.text}.`, { target: uid, playerDamage: result.amount });
+  const result = rollTrap(creature, t, t.save ? saveBonusOf(heroes, creature, uid, t.save) : 0, rollDie);
+  const hit = result.amount > 0 || result.conditionApplies;
+  let next = pushLog(encounter, hit ? 'trap' : 'miss', `${intro}${creature.name}: ${result.text}.`,
+    isHero ? { target: uid, playerDamage: result.amount } : { uid });
   let hs = heroes;
-  ({ encounter: next, heroes: hs } = damageHero(next, hs, uid, result.amount, rollDie));
+  const standing = () => (isHero ? !isDown(heroOf(hs, uid)) : next.enemies.find(e => e.uid === uid)?.status === 'active');
+  ({ encounter: next, heroes: hs } = (isHero ? damageHero : damageEnemy)(next, hs, uid, result.amount, rollDie));
   const spec = result.conditionApplies ? trapConditionSpec(t) : null;
-  if (spec && !isDown(heroOf(hs, uid))) ({ encounter: next, heroes: hs } = applySpecs(next, hs, uid, [spec], { rollDie }));
+  if (spec && standing()) ({ encounter: next, heroes: hs } = applySpecs(next, hs, uid, [spec], { rollDie }));
   return { encounter: next, heroes: hs };
 }
 
-/** A hero steps on a hidden trap: it springs (and stays in sight, spent). */
+/** A creature steps on a hidden trap: it springs (and stays in sight, spent). */
 function springTrap(encounter, heroes, uid, placed, rollDie) {
   const next = { ...encounter, traps: (encounter.traps || []).map(t => (t.id === placed.id ? { ...t, sprung: true } : t)) };
-  return trapHits(next, heroes, uid, placed.trap, rollDie, `⚙️ ¡Trampa! ${heroOf(heroes, uid)?.name || 'Alguien'} pisa ${placed.trap.name.toLowerCase()}. `);
+  const who = creatureOf(encounter, heroes, uid)?.name || 'Alguien';
+  return trapHits(next, heroes, uid, placed.trap, rollDie, `⚙️ ¡Trampa! ${who} pisa ${placed.trap.name.toLowerCase()}. `);
 }
 
 /**
