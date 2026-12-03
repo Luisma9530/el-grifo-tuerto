@@ -13,16 +13,20 @@
 //     whispers: [{ id, to, toName, text, at }],  // private messages to one player (to: player id)
 //     asks: [...],                // rolls the DM asked for, waiting for their players (see dmRolls.js)
 //     log: [...],                 // the DM's private log: secret rolls and hand-made changes (dmRolls.js, dmAdjust.js)
-//     events: [...]               // the DM's own traps and events, for the search (traps.js; phase 3)
+//     events: [...],              // the DM's own traps and events, for the search (traps.js; phase 3)
+//     prepared: [...]             // fights prepared before the session (dmPrep.js; phase 4)
 //   }
 //
 // The players get the pending asks without the outcome the DM may have decided
 // (publicAsks); the notes, the log and the whispers stay with the DM.
-// Later phases (prepared encounters...) keep their data here too, each in its own
-// field with its own normalizer.
+// Each phase keeps its data here, in its own field with its own normalizer.
+// Duncan as the DM's helper (phase 4, dmAssistant.js) is off unless the DM asks
+// him something: what he writes only the DM sees, and it reaches the chronicle
+// only if the DM publishes it (they may edit it first).
 
 import { normalizeAsks, normalizeLog } from './dmRolls';
 import { normalizeEvents } from './traps';
+import { normalizePreparedList } from './dmPrep';
 
 export const MAX_DM_NOTES = 20000;
 export const MAX_NARRATION = 4000;
@@ -48,7 +52,8 @@ export function normalizeDmTable(raw) {
     whispers: Array.isArray(table.whispers) ? table.whispers.map(normalizeWhisper).filter(Boolean).slice(-MAX_WHISPERS) : [],
     asks: normalizeAsks(table.asks),
     log: normalizeLog(table.log),
-    events: normalizeEvents(table.events)
+    events: normalizeEvents(table.events),
+    prepared: normalizePreparedList(table.prepared)
   };
 }
 

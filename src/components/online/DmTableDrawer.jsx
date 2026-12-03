@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Drama, Send, NotebookPen, Lock, Dices, SlidersHorizontal, ScrollText, Zap } from 'lucide-react';
+import { X, Drama, Send, NotebookPen, Lock, Dices, SlidersHorizontal, ScrollText, Zap, Sparkles, ClipboardList } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { playerList } from '../../online/room';
 import { MAX_WHISPER, MAX_DM_NOTES } from '../../utils/dmTable';
@@ -7,6 +7,7 @@ import DmRequests from './DmRequests';
 import DmRollsPanel from './DmRollsPanel';
 import DmAdjustPanel from './DmAdjustPanel';
 import DmTrapsPanel from './DmTrapsPanel';
+import DmAssistantPanel from './DmAssistantPanel';
 
 const NOTES_SAVE_MS = 800;
 
@@ -20,8 +21,13 @@ const NOTES_SAVE_MS = 800;
  * onWhisper(playerId, text) → { ok, error? }; onNotes(text); onAnswer(requestId, accepted)
  * dmTools: { askRolls, rollAsk, forceAsk, dropAsk, rollSecret, adjust } (see TavernApp)
  * trapTools: { spring, saveEvent, removeEvent } (DmTrapsPanel); fightHeroes: the heroes of an open fight, or null
+ * assistant: Duncan as the DM's helper { hasKeys, ask, publish, openKeys } (DmAssistantPanel; phase 4)
+ * onOpenPrep(): what the DM prepared for the session (DmPrepModal; phase 4)
  */
-export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper, onNotes, onAnswer, heroes = [], dmTools, trapTools = null, fightHeroes = null }) {
+export default function DmTableDrawer({
+  isOpen, onClose, room, table, onWhisper, onNotes, onAnswer, heroes = [], dmTools, trapTools = null, fightHeroes = null,
+  assistant = null, onOpenPrep = null
+}) {
   useEscapeKey(isOpen, onClose);
   const players = room ? playerList(room).filter(p => !p.isHost) : [];
   const [to, setTo] = useState('');
@@ -79,6 +85,23 @@ export default function DmTableDrawer({ isOpen, onClose, room, table, onWhisper,
             <section>
               <h4 className="font-cinzel font-bold text-amber-200 mb-1.5">Peticiones</h4>
               <DmRequests room={room} onAnswer={onAnswer} />
+            </section>
+          )}
+
+          {onOpenPrep && (
+            <button type="button" onClick={onOpenPrep} className="w-full px-3 py-2 rounded-lg border border-violet-700 bg-violet-950/30 text-violet-100 hover:bg-violet-900/40 font-semibold flex items-center gap-2">
+              <ClipboardList className="w-4 h-4" /> Preparado para la sesión
+              <span className="ml-auto text-[11px] text-violet-300 font-normal">{(table.prepared || []).length} {(table.prepared || []).length === 1 ? 'encuentro' : 'encuentros'} · {(table.events || []).length} {(table.events || []).length === 1 ? 'trampa o evento' : 'trampas y eventos'}</span>
+            </button>
+          )}
+
+          {/* Duncan, only when the DM asks him (see utils/dmAssistant.js) */}
+          {assistant && (
+            <section>
+              <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Duncan, tu ayudante</h4>
+              <DmAssistantPanel hasKeys={assistant.hasKeys} onAsk={(kind, request, opts) => assistant.ask(kind, request, { ...opts, notes })}
+                onPublish={assistant.publish} onOpenKeys={assistant.openKeys}
+                onToNotes={text => setNotes(n => (n.trim() ? `${n.trimEnd()}\n\n${text}` : text).slice(0, MAX_DM_NOTES))} />
             </section>
           )}
 

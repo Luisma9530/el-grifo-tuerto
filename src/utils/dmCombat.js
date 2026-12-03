@@ -17,6 +17,10 @@
 // the lasting conditions go to the party (as the DM's changes by hand: at 0 HP,
 // unconscious until somebody heals them).
 //
+// Prepared fights (phase 4, dmPrep.js): a draft is saved as a prepared fight
+// (`preparedFromDraft`) and turned back into a draft at launch with the party of
+// the moment (dmPrepLaunch.js: it needs the bestiary, which this file doesn't load).
+//
 // Pure functions; dice come from a `rollDie(sides)` callback.
 
 import {
@@ -178,4 +182,44 @@ export function moveEnemyByDm(encounter, uid, cell) {
   const res = placeInDraft(encounter, uid, cell);
   if (!res.ok) return res;
   return { ok: true, encounter: { ...res.draft, log: [...encounter.log, { round: encounter.round, kind: 'info', text: `🎭 El DM coloca a ${enemy.name} en otro sitio del tablero.` }] } };
+}
+
+// ---------------------------------------------------------------------------
+// Prepared fights (phase 4)
+// ---------------------------------------------------------------------------
+
+/**
+ * A draft (DmFightSetup) as a prepared fight to save (see dmPrep.js).
+ * @param groups  the EncounterBuilder groups of the draft (elite stat blocks applied)
+ * @param {{ id?, name, note? }} meta
+ */
+export function preparedFromDraft(draft, groups, { id = null, name = '', note = '' } = {}) {
+  const placements = {};
+  Object.entries(draft?.map?.tokens || {}).forEach(([uid, t]) => { if (t.side === 'enemy') placements[uid] = { x: t.x, y: t.y }; });
+  const map = draft?.map;
+  return {
+    ...(id ? { id } : {}),
+    name,
+    note,
+    groups: (groups || []).filter(g => g?.monster?.id).map(g => ({ monsterId: g.monster.id, count: g.count || 1, elite: Boolean(g.elite), name: g.name || '' })),
+    terrain: map?.terrain || 'open',
+    board: map ? { size: map.size, terrain: map.terrain, obstacles: map.obstacles, difficult: map.difficult } : null,
+    placements,
+    traps: (draft?.traps || []).filter(t => !t.sprung).map(t => ({ x: t.x, y: t.y, trap: t.trap })),
+    dmControlled: [...(draft?.dmControlled || [])]
+  };
+}
+
+/**
+ * Stand-in heroes to prepare a fight before anybody has a character (a new table):
+ * `count` heroes of `level`, only to pick the creatures for that level and to see
+ * their side of the board. They are never saved.
+ */
+export function placeholderHeroes(count = 4, level = 1) {
+  const n = Math.max(1, Math.min(4, Math.round(Number(count) || 4)));
+  const lvl = Math.max(1, Math.min(20, Math.round(Number(level) || 1)));
+  return Array.from({ length: n }, (_, i) => ({
+    id: `prep-hero-${i + 1}`, name: `Héroe ${i + 1}`, level: lvl, hp: 10, maxHp: 10, ac: 14,
+    stats: { fue: 10, des: 10, con: 10, int: 10, sab: 10, car: 10 }, conditions: [], inventory: [], spells: [], placeholder: true
+  }));
 }

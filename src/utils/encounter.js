@@ -71,6 +71,7 @@ import {
   abilityName, speedWithConditions
 } from './conditions';
 import { actionsWithConditions } from '../data/monsterConditions';
+import { monsterSpells } from '../data/monsterSpells';
 import { spellConditions, TOUCH_SPELLS } from '../data/spellConditions';
 import {
   pickTarget, describeTarget, engagedWith, preferredRangedAttack, planSpells, spellUsesLeft, canPanic,
@@ -82,7 +83,7 @@ import {
   TERRAINS, SQUARE_M, squaresForSize, coverBetween, coverBonus, COVER, onEdge, pathCost, isFree, obstacleAt, tokenAt, footprint
 } from './battlemap';
 import { normalizeTrap, rollTrap, trapConditionSpec } from './traps';
-import { spellArea, areaCells, creaturesInArea, describeArea, zonesOn, dangerCells } from './battleAreas';
+import { spellArea, areaCells, creaturesInArea, describeArea, zonesOn, dangerCells, needsAim } from './battleAreas';
 import { SPELL_RANGES, DEFAULT_SPELL_RANGE_M, IGNORES_COVER, TOUCH_HEALS } from '../data/spellAreas';
 
 const mod = score => Math.floor(((Number(score) || 10) - 10) / 2);
@@ -2462,7 +2463,8 @@ export function describeEncounterResult(encounter, party) {
 // A creature the DM plays stops the turns when its turn comes (runTurns): its turn
 // begins as any other (durations, standing up, its Reaction, recharge rolls; a
 // creature that can't act loses it) and waits with `encounter.move` (its movement)
-// and `actionUsed` until the DM moves it, uses one of its actions or ends the turn
+// and `actionUsed` until the DM moves it, uses one of its actions or one of its
+// spells (data/monsterSpells.js, its uses per fight; phase 4) or ends the turn
 // (dmEnemyAction). Any creature that steps on a hidden trap springs it, heroes and
 // enemies alike (the AI doesn't know where they are, a creature of the DM walks
 // where the DM moves it): it stops there and suffers it (its save, damage, condition).
@@ -2541,9 +2543,76 @@ export function dmEnemyChoices(encounter, party) {
   });
   const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape');
   return {
-    uid, left, cells, actionUsed: Boolean(encounter.actionUsed), dashed: Boolean(move.dashed), disengaged: Boolean(move.disengaged), actions, inReach,
+    uid, left, cells, actionUsed: Boolean(encounter.actionUsed), bonusUsed: Boolean(encounter.bonusUsed),
+    dashed: Boolean(move.dashed), disengaged: Boolean(move.disengaged), actions, inReach,
+    spells: dmSpellsOf(encounter, enemy),
     held: held ? { id: held.id, dc: held.duration.dc } : null
   };
+}
+
+/**
+ * The spells of a creature the DM plays (data/monsterSpells.js), for the DM's view:
+ *   { id, name, kind: 'heal'|'area'|'control', left, bonus, dc, save, aim, area, targets }
+ *   aim: the DM picks a square on the board (an area with a template); area: "esfera de 6 m"...
+ *   targets: how many heroes the DM picks (an area without a template: up to maxTargets; control: 1; else 0)
+ */
+function dmSpellsOf(encounter, enemy) {
+  const book = monsterSpells(enemy?.monsterId);
+  if (!book) return [];
+  return book.spells.map(s => {
+    const area = s.kind === 'area' && encounter.map ? spellArea(s.id) : null;
+    return {
+      id: s.id, name: s.name, kind: s.kind, left: spellUsesLeft(enemy, s), bonus: Boolean(s.bonus),
+      dc: book.dc, save: s.save || null,
+      aim: needsAim(area), area: area ? describeArea(area) : '',
+      targets: s.kind === 'control' ? 1 : s.kind === 'area' && !area ? (s.maxTargets || 4) : 0
+    };
+  });
+}
+
+/**
+ * The DM casts a spell of the creature whose turn it is (one of its uses per fight).
+ * Healing as a Bonus Action (`bonus`) leaves its action free; the rest are its action.
+ *   heal: targetUid = the creature it heals (itself or an ally)
+ *   area with a template on the board: aim = the square (an emanation needs none)
+ *   area without a template: targetUids = the heroes caught (up to maxTargets)
+ *   control: targetUids = [the hero]
+ * @returns {{ ok: false, error } | { ok: true, encounter, heroes }}
+ */
+function dmEnemySpell(encounter, heroes, uid, action, rollDie) {
+  const enemy = encounter.enemies.find(e => e.uid === uid);
+  const book = monsterSpells(enemy?.monsterId);
+  const spell = book?.spells.find(s => s.id === action.spellId);
+  if (!spell) return { ok: false, error: `${enemy?.name || 'Esa criatura'} no tiene ese conjuro.` };
+  if (spellUsesLeft(enemy, spell) <= 0) return { ok: false, error: `A ${enemy.name} no le quedan usos de ${spell.name} en este combate.` };
+  const asBonus = spell.kind === 'heal' && spell.bonus;
+  if (asBonus ? encounter.bonusUsed : encounter.actionUsed) {
+    return { ok: false, error: `${enemy.name} ya ha usado su ${asBonus ? 'acción adicional' : 'acción'} este turno.` };
+  }
+  const used = next => (asBonus ? { ...next, bonusUsed: true } : { ...next, actionUsed: true });
+
+  if (spell.kind === 'heal') {
+    const ally = encounter.enemies.find(e => e.uid === (action.targetUid || uid) && e.status === 'active');
+    if (!ally) return { ok: false, error: 'Elige a qué criatura cura.' };
+    return { ok: true, encounter: used(enemyHeal(encounter, enemy, spell, ally.uid, rollDie)), heroes };
+  }
+  const area = spell.kind === 'area' && encounter.map ? spellArea(spell.id) : null;
+  if (area) {
+    const aim = needsAim(area) ? action.aim : null;
+    const placed = areaCells(encounter.map, area, { caster: positionOf(encounter.map, uid), aim });
+    if (!placed.ok) return { ok: false, error: placed.error };
+    const res = enemySpell(encounter, enemy, spell, book.dc, heroes, [], rollDie, aim);
+    return { ok: true, encounter: used(res.encounter), heroes: res.heroes };
+  }
+  const max = spell.kind === 'control' ? 1 : (spell.maxTargets || 4);
+  const ids = [...new Set(Array.isArray(action.targetUids) ? action.targetUids : [])]
+    .filter(id => { const h = heroOf(heroes, id); return h && !isDown(h) && !escapedFrom(encounter).includes(id); });
+  if (!ids.length) return { ok: false, error: 'Elige a qué héroe va el conjuro.' };
+  if (ids.length > max) return { ok: false, error: `${spell.name} alcanza como mucho a ${max}.` };
+  const charmed = ids.find(id => charmedByHero(enemy, id));
+  if (charmed) return { ok: false, error: `${enemy.name} está encantado por ${heroOf(heroes, charmed).name} y no puede atacarle.` };
+  const res = enemySpell(encounter, enemy, spell, book.dc, heroes, ids, rollDie);
+  return { ok: true, encounter: used(res.encounter), heroes: res.heroes };
 }
 
 /**
@@ -2576,6 +2645,7 @@ function passDmTurn(encounter, heroes, uid, rollDie, { finish = true } = {}) {
  * The DM plays the creature whose turn it is.
  * @param action  { type: 'move', to } | { type: 'dash' } | { type: 'disengage' } | { type: 'escape' }
  *              | { type: 'attack', actionId: id | 'multi', targetUid } | { type: 'endTurn' }
+ *              | { type: 'spell', spellId, targetUid?, targetUids?, aim? }  (see dmEnemySpell)
  *   move: free (its speed; difficult terrain counts twice; leaving a hero's reach provokes)
  *   dash / disengage / escape (break free of a grapple or a trap) / attack: its action of the turn (one per turn)
  * @returns {{ ok: false, error } | { ok: true, encounter, heroes, character }}
@@ -2622,6 +2692,11 @@ export function dmEnemyAction(encounter, party, action, rollDie) {
     } else {
       next = pushLog({ ...next, actionUsed: true, move: { ...move, disengaged: true } }, 'info', `${enemy.name} se retira con cuidado: este turno no provoca ataques de oportunidad.`, { uid });
     }
+  } else if (action?.type === 'spell') {
+    const cast = dmEnemySpell(next, hs, uid, action, rollDie);
+    if (!cast.ok) return cast;
+    next = cast.encounter;
+    hs = cast.heroes;
   } else if (action?.type === 'escape') {
     if (next.actionUsed) return { ok: false, error: `${enemy.name} ya ha usado su acción este turno.` };
     const held = conditionsOf(enemy).find(c => c.duration?.type === 'escape');

@@ -112,6 +112,62 @@ describe('creatures the DM plays', () => {
   });
 });
 
+describe('spells of the creatures the DM plays', () => {
+  it('lists its spells with their uses; a Fireball aimed on the board hits whoever is inside and spends a use', () => {
+    const a = fighter('Brega', 'a', { hp: 200, maxHp: 200 });
+    const b = fighter('Kael', 'b', { hp: 200, maxHp: 200 });
+    const enc = onBoard([{ monster: m('mage') }], [a, b], { a: [5, 8], b: [6, 8], 'mage-1': [5, 1] }, { turn: 'b', dm: ['mage-1'] });
+    const ended = playerAction(enc, [a, b], { type: 'endTurn' }, dice(10));
+    expect(dmTurnUid(ended.encounter)).toBe('mage-1');
+    const choices = dmEnemyChoices(ended.encounter, ended.heroes);
+    const fireball = choices.spells.find(s => s.id === 'fireball');
+    expect(fireball).toMatchObject({ kind: 'area', left: 2, aim: true, dc: 14 });
+    // Without a square: refused
+    expect(dmEnemyAction(ended.encounter, ended.heroes, { type: 'spell', spellId: 'fireball' }, dice(3)).ok).toBe(false);
+    const res = dmEnemyAction(ended.encounter, ended.heroes, { type: 'spell', spellId: 'fireball', aim: { x: 5, y: 8 } }, dice(3));
+    expect(res.ok).toBe(true);
+    expect(res.heroes.every(h => h.hp < 200)).toBe(true);
+    expect(res.encounter.actionUsed).toBe(true);
+    expect(res.encounter.enemies[0].spellUses.fireball).toBe(1);
+    expect(texts(res.encounter)).toContain('Bola de Fuego');
+    // One action per turn
+    expect(dmEnemyAction(res.encounter, res.heroes, { type: 'spell', spellId: 'fireball', aim: { x: 5, y: 8 } }, dice(3)).ok).toBe(false);
+  });
+
+  it('a control spell on one hero; a used-up spell is refused', () => {
+    const a = fighter('Brega', 'a');
+    const enc = onBoard([{ monster: m('cultistFanatic') }], [a], { a: [5, 8], 'cultistFanatic-1': [5, 3] }, { turn: 'a', dm: ['cultistFanatic-1'] });
+    const ended = playerAction(enc, [a], { type: 'endTurn' }, dice(10));
+    const hold = dmEnemyChoices(ended.encounter, ended.heroes).spells.find(s => s.id === 'holdPerson');
+    expect(hold).toMatchObject({ kind: 'control', targets: 1, left: 1 });
+    expect(dmEnemyAction(ended.encounter, ended.heroes, { type: 'spell', spellId: 'holdPerson', targetUids: [] }, dice(1)).ok).toBe(false);
+    const res = dmEnemyAction(ended.encounter, ended.heroes, { type: 'spell', spellId: 'holdPerson', targetUids: ['a'] }, dice(1));
+    expect(res.ok).toBe(true);
+    expect(hasCondition(res.heroes[0], 'paralizado')).toBe(true);
+    const spent = { ...res.encounter, actionUsed: false };
+    expect(dmEnemyAction(spent, res.heroes, { type: 'spell', spellId: 'holdPerson', targetUids: ['a'] }, dice(1)).error).toContain('no le quedan usos');
+  });
+
+  it('a healing spell as a Bonus Action leaves its action free', () => {
+    const a = fighter('Brega', 'a', { hp: 200, maxHp: 200 });
+    const enc = onBoard([{ monster: m('priest') }, { monster: m('goblinWarrior') }], [a], { a: [5, 8], 'priest-1': [5, 7], 'goblinWarrior-2': [2, 2] }, { turn: 'a', dm: ['priest-1'] });
+    const hurt = { ...enc, enemies: enc.enemies.map(e => (e.uid === 'goblinWarrior-2' ? { ...e, hp: 2 } : e)) };
+    const ended = playerAction(hurt, [a], { type: 'endTurn' }, dice(10));
+    let fight = ended.encounter;
+    let hs = ended.heroes;
+    expect(dmTurnUid(fight)).toBe('priest-1');
+    const res = dmEnemyAction(fight, hs, { type: 'spell', spellId: 'healingWord', targetUid: 'goblinWarrior-2' }, dice(4));
+    expect(res.ok).toBe(true);
+    expect(res.encounter.enemies.find(e => e.uid === 'goblinWarrior-2').hp).toBeGreaterThan(2);
+    expect(res.encounter.bonusUsed).toBe(true);
+    expect(res.encounter.actionUsed).toBe(false);
+    expect(dmEnemyAction(res.encounter, res.heroes, { type: 'spell', spellId: 'healingWord', targetUid: 'priest-1' }, dice(4)).ok).toBe(false);
+    fight = res.encounter;
+    hs = res.heroes;
+    expect(dmEnemyAction(fight, hs, { type: 'attack', actionId: dmEnemyChoices(fight, hs).actions[0].id, targetUid: 'a' }, dice(15, 3)).ok).toBe(true);
+  });
+});
+
 describe('the DM changes the fight', () => {
   it('reinforcements: new uids and names, their initiative in the order, the turn stays with whoever had it', () => {
     const hero = fighter('Brega', 'a');
