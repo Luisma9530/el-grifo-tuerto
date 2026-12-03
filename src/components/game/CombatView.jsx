@@ -581,6 +581,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
 
   // A computer: the board on the left; on the right who fights, the log and the actions.
   // Everything fits on the screen and only the log (and a long list) scrolls inside its box.
+  // The boxes of the right-hand column shrink (with their own scroll) rather than spill below the screen.
   if (wide) {
     return (
       <div ref={root} className={shell}>
@@ -592,9 +593,9 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
             {aimBlock}
           </div>
           <div className={`${sideWidth} shrink-0 min-h-0 flex flex-col gap-2`}>
-            {hasMap && <div className="shrink-0 max-h-[34%] overflow-y-auto space-y-2 pr-0.5" aria-label="Combatientes">{combatants}</div>}
+            {hasMap && <div className="shrink min-h-[3.5rem] max-h-[34%] overflow-y-auto space-y-2 pr-0.5" aria-label="Combatientes">{combatants}</div>}
             {logBlock}
-            <div className={`shrink-0 ${dmPanel ? 'max-h-[55%]' : 'max-h-[48%]'} overflow-y-auto rounded-xl border border-red-950/60 bg-[#110d14] p-2.5 space-y-2`}>
+            <div className={`shrink min-h-[6rem] ${dmPanel ? 'max-h-[55%]' : 'max-h-[48%]'} overflow-y-auto rounded-xl border border-red-950/60 bg-[#110d14] p-2.5 space-y-2`}>
               {dmPanel}
               <div>{controls}</div>
             </div>
