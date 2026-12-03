@@ -63,6 +63,7 @@ Los componentes React solo llaman a esas funciones. `src/data` son tablas del SR
 | DM humano (fase 1: la mesa) | `utils/dmTable.js` (`campaign.dmTable`: notas, susurros, narración, tiradas sin CD), `online/dmRoom.js` (`room.mode = 'dm'`, peticiones al DM con enfriamiento `REQUEST_COOLDOWN_MS`), `online/whispers.js` (susurros cifrados al jugador y firmados por el anfitrión), UI `components/online/DmTableDrawer.jsx`, `DmRequests.jsx`; en `TavernApp` `humanDm` apaga a Duncan (`handleSendAction`) |
 | DM humano (fase 2: tiradas y retoques) | `utils/dmRolls.js` (`dmTable.asks`: tiradas pedidas con CD, ventaja y resultado decidido `forced` que nunca sale del DM, `publicAsks`; tiradas secretas al registro privado `dmTable.log`), `utils/dmAdjust.js` (`applyDmAdjustment`: oro, PX, PG, estados, objetos; nunca estadísticas base), intención `rollAnswer` en `protocol.js`, sección `dmAsks` en `snapshot.js`, UI `components/online/DmRollsPanel.jsx`, `DmAdjustPanel.jsx` (dentro de `DmTableDrawer`) y `DmAsksBanner.jsx` (invitado) |
 | DM humano (fase 3: combate y trampas) | `utils/dmCombat.js` (montar combate: `draftFight`, `placeInDraft`, `autoPlace`, `startDraft`; `moveEnemyByDm`; trampas fuera de combate `springTrapOutside`), sección «The fight of a human DM» al final de `encounter.js` (`encounter.dmControlled`, `dmEnemyAction`, `setDmControl`, `addReinforcements`, `removeEnemy`, `adjustEnemyHp`, `endFightByDm`, trampas ocultas `encounter.traps` con `placeTrap`/`trapOnHeroes`), `utils/traps.js` + `data/traps.js` (catálogo, eventos propios en `dmTable.events`), `utils/dmFightView.js` (`publicFight`: lo que ven los jugadores; sin importar el motor), UI `components/online/DmFightSetup.jsx`, `DmCombatView.jsx`, `DmTrapsPanel.jsx`, `TrapPicker.jsx` |
+| DM humano (fase 4: preparación y Duncan ayudante) | `utils/dmPrep.js` (`dmTable.prepared`: encuentros preparados; ligero, sin bestiario), `preparedFromDraft`/`placeholderHeroes` en `dmCombat.js`, `utils/dmPrepLaunch.js` (`draftFromPrepared`, `preparedGroups`; carga el bestiario), `utils/dmAssistant.js` (`buildAssistPrompt`, `askDuncanHelp`), conjuros de las criaturas del DM en `encounter.js` (`dmEnemySpell`, `spells` de `dmEnemyChoices`), UI `components/online/DmPrepModal.jsx`, `DmAssistantPanel.jsx` (en `DmTableDrawer`), `DmFightSetup` con `mode='prepare'`/`prepared` |
 | Préstamo de claves Gemini | `online/keyLending.js` (ECDH + AES-GCM cifrado al anfitrión, solo en memoria), `utils/sceneKeys.js`, UI `components/online/KeyLendingPanel.jsx` |
 | Chat | Chat de jugadores en `online/room.js` + `components/online/RoomPanel.jsx` / `GuestTable.jsx`; narración en `components/game/StoryStream.jsx` |
 | UI online | `components/online/` (`GuestTable.jsx` = pantalla del invitado, `HostRoomDrawer.jsx`, `JoinRoomModal.jsx`) |
@@ -145,6 +146,14 @@ Los números de línea son orientativos: confírmalos con grep.
   o al aliado elegido, en combate tocándolo). Los jugadores no ven los PG de las criaturas (solo «Ileso»…«A punto de caer»), ni
   las trampas ocultas, ni quién lleva cada criatura (`publicFight`). Tiradas pedidas, secretas y retoques se pueden hacer
   también con un combate abierto. Al ganar, el DM elige quién se lleva los objetos del botín.
+- **DM humano, preparación y Duncan ayudante:** el DM prepara antes de la sesión encuentros (criaturas con élites, tablero, colocación,
+  trampas ocultas y las que lleva él; los héroes no se guardan) en `dmTable.prepared`, y trampas/eventos como eventos de la campaña
+  (`dmTable.events`). «Lanzar» abre el montaje de la fase 3 ya relleno para retocar y empezar; «A todos» lanza una trampa preparada
+  sobre el grupo. Sin personajes aún, se prepara para un grupo supuesto (número y nivel). Duncan está apagado salvo que el DM le pida
+  ayuda (escena, PNJ, diálogo, encuentro, trampa, resumen) con su propia clave: la propuesta solo la ve el DM, que la edita y la publica
+  como su narración o la pasa a sus notas; Duncan nunca decide ni actúa, y las notas del DM solo le llegan si el DM lo marca. Las
+  criaturas que lleva el DM también lanzan sus conjuros (`data/monsterSpells.js`, con sus usos por combate; curar como acción adicional
+  si el conjuro lo es; las áreas con plantilla se apuntan en el tablero).
 - **DM humano, acciones de los jugadores:** como el DM no tiene personaje, cada jugador compra y vende
   (`trade`, `tradeAt` de `shops.js`; las tiendas del lugar van en la sección `shops` del snapshot), pide en
   la taberna (`drink`) y pasa objetos de su personaje a un compañero (`transfer`); el anfitrión lo comprueba

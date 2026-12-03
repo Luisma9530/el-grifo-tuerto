@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Shuffle, Swords, Undo2, Wand2, Map as MapIcon } from 'lucide-react';
+import { X, Shuffle, Swords, Undo2, Wand2, Map as MapIcon, Save } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import EncounterBuilder from '../game/EncounterBuilder';
 import BattleMap from '../game/BattleMap';
@@ -7,6 +7,8 @@ import TrapPicker from './TrapPicker';
 import { TERRAINS, positionOf, tokenAt } from '../../utils/battlemap';
 import { placeTrap, removeTrap } from '../../utils/encounter';
 import { draftFight, unplacedEnemies, placeInDraft, unplaceInDraft, autoPlace, toggleDraftControl } from '../../utils/dmCombat';
+import { draftFromPrepared, preparedGroups } from '../../utils/dmPrepLaunch';
+import { MAX_PREPARED_NAME, MAX_PREPARED_NOTE } from '../../utils/dmPrep';
 
 const newSeed = () => Math.floor(Math.random() * 4294967296);
 
@@ -16,16 +18,30 @@ const newSeed = () => Math.floor(Math.random() * 4294967296);
  * free square (or «Colocar solos»), marks which ones they will play, may hide
  * traps and starts it. Nothing reaches the players until it starts.
  * onStart({ draft, groups }); rollDie(sides): the dice of the initiative
+ *
+ * Prepared fights (phase 4, utils/dmPrep.js): `prepared` opens it already filled in
+ * (creatures, board, places, traps, the ones the DM plays) to touch up and start;
+ * `mode: 'prepare'` saves it for later instead (onSavePrepared({ draft, groups, id, name, note }) → { ok, error? }),
+ * with stand-in heroes when nobody has a character yet.
  */
-export default function DmFightSetup({ heroes, world, terrain: placeTerrain = 'open', events = [], onSaveEvent = null, rollDie, onStart, onClose }) {
+export default function DmFightSetup({
+  heroes, world, terrain: placeTerrain = 'open', events = [], onSaveEvent = null, rollDie, onStart, onClose,
+  prepared = null, mode = 'play', onSavePrepared = null
+}) {
   useEscapeKey(true, onClose);
-  const [groups, setGroups] = useState(null);
-  const [terrain, setTerrain] = useState(placeTerrain);
-  const [draft, setDraft] = useState(null);
+  const preparing = mode === 'prepare';
+  // A prepared fight comes back as a draft (once, when it opens)
+  const [launch] = useState(() => (prepared ? draftFromPrepared(prepared, heroes, rollDie, newSeed()) : null));
+  const [groups, setGroups] = useState(() => (launch?.draft ? launch.groups : prepared ? preparedGroups(prepared) : null));
+  const [terrain, setTerrain] = useState(prepared?.terrain || placeTerrain);
+  const [draft, setDraft] = useState(() => launch?.draft || null);
   const [selected, setSelected] = useState(null);
   const [tool, setTool] = useState('creature'); // 'creature' | 'trap'
   const [trap, setTrap] = useState(null);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(launch?.missing ? `${launch.missing === 1 ? 'Una criatura o trampa no ha podido volver a su sitio' : `${launch.missing} criaturas o trampas no han podido volver a su sitio`} (lo ocupa un héroe o ya no está en el bestiario): colócalas tú o deja que lo haga el juego.` : null);
+  const [name, setName] = useState(prepared?.name || '');
+  const [note, setNote] = useState(prepared?.note || '');
+  const [saved, setSaved] = useState(null);
 
   const make = (list, place = terrain, seed = newSeed()) => {
     const fresh = draftFight(list, heroes, { terrain: place, seed }, rollDie);
@@ -42,7 +58,9 @@ export default function DmFightSetup({ heroes, world, terrain: placeTerrain = 'o
         world={world}
         allowElite
         startLabel="Colocar en el tablero"
-        note="Elige las criaturas: luego las colocas en el tablero. Los jugadores no ven nada hasta que empiece el combate."
+        note={preparing
+          ? `Preparas un encuentro para más adelante${heroes.some(h => h.placeholder) ? ` (para ${heroes.length} héroes de nivel ${heroes[0].level}: aún no hay personajes)` : ''}: elige las criaturas y luego colócalas.`
+          : 'Elige las criaturas: luego las colocas en el tablero. Los jugadores no ven nada hasta que empiece el combate.'}
         initialGroups={groups}
         onStart={list => { setGroups(list); make(list); }}
         onClose={onClose}
@@ -78,7 +96,7 @@ export default function DmFightSetup({ heroes, world, terrain: placeTerrain = 'o
         role="dialog" aria-modal="true" aria-labelledby="dm-setup-title">
         <header className="p-4 border-b border-violet-950/60 flex items-start justify-between gap-3">
           <div>
-            <p className="text-[11px] font-mono uppercase tracking-widest text-violet-300/80">Montar combate · solo lo ves tú</p>
+            <p className="text-[11px] font-mono uppercase tracking-widest text-violet-300/80">{preparing ? 'Preparar encuentro · se guarda con la campaña' : prepared ? `Encuentro preparado · ${prepared.name}` : 'Montar combate · solo lo ves tú'}</p>
             <h2 id="dm-setup-title" className="font-cinzel text-lg font-bold text-stone-100">Coloca a las criaturas</h2>
           </div>
           <button onClick={onClose} className="p-2 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800" aria-label="Cerrar"><X className="w-5 h-5" /></button>
@@ -141,11 +159,44 @@ export default function DmFightSetup({ heroes, world, terrain: placeTerrain = 'o
                 {Object.entries(TERRAINS).map(([id, t]) => <option key={id} value={id}>{t.name}</option>)}
               </select>
             </label>
-            <button type="button" onClick={() => onStart({ draft, groups })}
-              className="w-full px-3 py-2 rounded-xl bg-red-700 hover:bg-red-600 text-white font-cinzel font-bold flex items-center justify-center gap-1.5">
-              <Swords className="w-4 h-4" /> ¡Empezar combate!
-            </button>
-            {unplaced.length > 0 && <p className="text-[11px] text-stone-400">Las que sigan sin colocar las pondrá el juego en su lado del tablero.</p>}
+            {preparing ? (
+              <div className="space-y-1.5 p-2 rounded-lg border border-violet-900/60 bg-violet-950/20">
+                <input value={name} onChange={e => { setName(e.target.value); setSaved(null); }} maxLength={MAX_PREPARED_NAME} placeholder="Nombre (p. ej. Emboscada en el puente)" aria-label="Nombre del encuentro"
+                  className="w-full bg-[#1a1523] border border-stone-700 rounded px-1.5 py-1 text-stone-100" />
+                <textarea value={note} onChange={e => { setNote(e.target.value); setSaved(null); }} maxLength={MAX_PREPARED_NOTE} rows={2} placeholder="Nota para ti: cuándo o dónde usarlo…" aria-label="Nota del encuentro"
+                  className="w-full bg-[#1a1523] border border-stone-700 rounded px-1.5 py-1 text-stone-100 resize-y" />
+                <button type="button" onClick={() => {
+                  const res = onSavePrepared?.({ draft, groups, id: prepared?.id || null, name, note });
+                  if (res?.ok) onClose(); else setError(res?.error || 'No se pudo guardar.');
+                }}
+                  className="w-full px-3 py-2 rounded-xl bg-violet-700 hover:bg-violet-600 text-white font-cinzel font-bold flex items-center justify-center gap-1.5">
+                  <Save className="w-4 h-4" /> Guardar encuentro
+                </button>
+                <p className="text-[11px] text-stone-400">Los héroes no se guardan: al lanzarlo, el grupo de ese momento ocupa su lado del tablero.</p>
+              </div>
+            ) : (
+              <>
+                <button type="button" onClick={() => onStart({ draft, groups })}
+                  className="w-full px-3 py-2 rounded-xl bg-red-700 hover:bg-red-600 text-white font-cinzel font-bold flex items-center justify-center gap-1.5">
+                  <Swords className="w-4 h-4" /> ¡Empezar combate!
+                </button>
+                {onSavePrepared && (
+                  <div className="flex items-center gap-1">
+                    <input value={name} onChange={e => { setName(e.target.value); setSaved(null); }} maxLength={MAX_PREPARED_NAME} placeholder="Nombre para guardarlo" aria-label="Nombre para guardar el encuentro"
+                      className="flex-1 min-w-0 bg-[#1a1523] border border-stone-700 rounded px-1.5 py-1 text-stone-100" />
+                    <button type="button" title={prepared ? 'Guarda los cambios en este encuentro preparado' : 'Guárdalo entre tus encuentros preparados para usarlo otra vez'} onClick={() => {
+                      const res = onSavePrepared({ draft, groups, id: prepared?.id || null, name, note });
+                      setSaved(res?.ok ? 'Guardado entre tus encuentros preparados.' : null);
+                      if (!res?.ok) setError(res?.error || 'No se pudo guardar.');
+                    }} className="px-2 py-1 rounded-lg border border-violet-700 text-violet-100 hover:bg-violet-950/40 flex items-center gap-1">
+                      <Save className="w-3.5 h-3.5" /> Guardar
+                    </button>
+                  </div>
+                )}
+                {saved && <p className="text-[11px] text-emerald-300" role="status">{saved}</p>}
+              </>
+            )}
+            {unplaced.length > 0 && <p className="text-[11px] text-stone-400">Las que sigan sin colocar las pondrá el juego en su lado del tablero{preparing ? ' al lanzarlo' : ''}.</p>}
           </div>
         </div>
       </div>

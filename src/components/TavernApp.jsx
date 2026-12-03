@@ -25,7 +25,8 @@ import {
   createEncounter, runEnemyTurns, playerAction, describeEncounterResult, injuriesIn, currentHeroUid, addOpening, openingPending, describeSurprise,
   dmEnemyAction, setDmControl, addReinforcements, removeEnemy, adjustEnemyHp, endFightByDm, placeTrap, removeTrap, trapOnHeroes
 } from '../utils/encounter';
-import { startDraft, springTrapOutside, moveEnemyByDm } from '../utils/dmCombat';
+import { startDraft, springTrapOutside, moveEnemyByDm, preparedFromDraft, placeholderHeroes } from '../utils/dmCombat';
+import { savePrepared, removePrepared } from '../utils/dmPrep';
 import { saveCustomEvent, removeCustomEvent } from '../utils/traps';
 import { terrainFor } from '../utils/battlemap';
 import { outOfCombatBlock } from '../utils/combatLock';
@@ -82,7 +83,7 @@ import { stillValid } from '../online/protocol';
 import { applyOwnChange } from '../online/ownChanges';
 import { buildPlayerHero } from '../online/newHero';
 import { sheetIntents, labelFor, ABILITY_NAMES } from '../online/actions';
-import { CombatView, LevelUpModal, ShopModal, HostRoomDrawer, DmTableDrawer, DmCombatView, DmFightSetup, preloadGameParts } from './game/lazyParts';
+import { CombatView, LevelUpModal, ShopModal, HostRoomDrawer, DmTableDrawer, DmCombatView, DmFightSetup, DmPrepModal, preloadGameParts } from './game/lazyParts';
 import DmRequests from './online/DmRequests';
 import {
   normalizeDmTable, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds
@@ -1953,6 +1954,14 @@ export default function TavernApp({
   const dmName = room ? playerName(room, room.hostId) : storedPlayerName() || 'El DM';
   const [isDmTableOpen, setIsDmTableOpen] = useState(false);
   const [isDmSetupOpen, setIsDmSetupOpen] = useState(false);
+  // Phase 4: what the setup opens with ({ mode: 'play'|'prepare', prepared }) and the prepared list
+  const [dmSetupFrom, setDmSetupFrom] = useState({ mode: 'play', prepared: null });
+  const [isDmPrepOpen, setIsDmPrepOpen] = useState(false);
+  const [standIn, setStandIn] = useState({ count: 4, level: 1 });
+  const openDmSetup = (mode = 'play', prepared = null) => {
+    setDmSetupFrom({ mode, prepared });
+    setIsDmSetupOpen(true);
+  };
   const narrate = text => {
     const line = narrationMessage(text, dmName, now());
     if (line) setMessages(prev => [...prev, line]);
@@ -2129,6 +2138,40 @@ export default function TavernApp({
     setParty(res.party);
     pushSystemMessage(res.text);
     return res;
+  };
+  // ---- Phase 4: prepared fights (dmPrep.js) and Duncan as the DM's helper (dmAssistant.js)
+  const savePreparedFight = ({ draft, groups, id, name, note }) => {
+    const res = savePrepared(dmTableRef.current, preparedFromDraft(draft, groups, { id, name, note }));
+    if (res.ok) setDmTable(res.table);
+    return res;
+  };
+  const prepTools = {
+    launch: prep => { setIsDmPrepOpen(false); openDmSetup('play', prep); },
+    edit: prep => { setIsDmPrepOpen(false); openDmSetup('prepare', prep); },
+    create: () => { setIsDmPrepOpen(false); openDmSetup('prepare', null); },
+    remove: id => setDmTable(t => removePrepared(t, id)),
+    spring: (trap, ids) => springDmTrap(trap, ids),
+    saveEvent: saveDmEvent,
+    removeEvent: removeDmEvent
+  };
+  // Duncan writes only when the DM asks him, with the DM's own keys; the answer goes back to the DM only
+  const askDuncanForDm = async (kind, request, { withNotes = false, notes = '' } = {}) => {
+    const keys = getStoredGeminiKeys();
+    setGeminiKeys(keys);
+    const { askDuncanHelp } = await import('../utils/dmAssistant');
+    const place = currentNode(worldState);
+    return askDuncanHelp(keys.map(k => k.key), kind, request, {
+      world: worldState, place: place ? { name: place.name, desc: place.desc } : null,
+      heroes: memberSheets(partyRef.current), messages, summary, notes: withNotes ? notes : ''
+    });
+  };
+  // (read each time: the DM may have just added a key in the Gemini window)
+  const dmHasKeys = humanDm && getStoredGeminiKeys().length > 0;
+  const dmAssistant = {
+    hasKeys: dmHasKeys,
+    ask: askDuncanForDm,
+    publish: narrate,
+    openKeys: onOpenGeminiConnect || null
   };
   const dmOnly = () => setOnlineNotice('Con DM humano no juegas con personajes: sus acciones, su equipo, sus compras y su nivel los decide su jugador. Tú narras, susurras y decides viajes y descansos.');
   // The characters of absent players the DM took (they act with them until the player comes back)
@@ -2337,17 +2380,28 @@ export default function TavernApp({
           ) : humanDm ? (
             <>
               {room && <DmRequests room={room} onAnswer={answerRequest} className="px-3 py-2 bg-[#110e17] border-b border-violet-950/60" />}
-              {heroes.length > 0 && (
-                <div className="px-3 py-1.5 bg-[#110e17] border-b border-violet-950/60 flex flex-wrap items-center gap-2 text-xs">
-                  <button onClick={() => setIsDmSetupOpen(true)} className="px-2.5 py-1 rounded-lg bg-red-800 hover:bg-red-700 text-white font-semibold flex items-center gap-1.5"
-                    title="Elige criaturas del bestiario, colócalas en el tablero y empieza el combate">
-                    <Swords className="w-3.5 h-3.5" /> Montar combate
+              <div className="px-3 py-1.5 bg-[#110e17] border-b border-violet-950/60 flex flex-wrap items-center gap-2 text-xs">
+                {heroes.length > 0 && (
+                  <>
+                    <button onClick={() => openDmSetup('play')} className="px-2.5 py-1 rounded-lg bg-red-800 hover:bg-red-700 text-white font-semibold flex items-center gap-1.5"
+                      title="Elige criaturas del bestiario, colócalas en el tablero y empieza el combate">
+                      <Swords className="w-3.5 h-3.5" /> Montar combate
+                    </button>
+                    <button onClick={() => setIsDmTableOpen(true)} className="px-2.5 py-1 rounded-lg border border-violet-700 text-violet-200 hover:bg-violet-950/50" title="Mesa del DM: trampas y eventos">
+                      ⚙️ Trampa o evento
+                    </button>
+                  </>
+                )}
+                <button onClick={() => setIsDmPrepOpen(true)} className="px-2.5 py-1 rounded-lg border border-violet-700 text-violet-200 hover:bg-violet-950/50"
+                  title="Encuentros, trampas y eventos que preparas antes de la sesión: los lanzas con un clic">
+                  📋 Preparado{dmTable.prepared.length ? ` (${dmTable.prepared.length})` : ''}
+                </button>
+                {dmHasKeys && (
+                  <button onClick={() => setIsDmTableOpen(true)} className="px-2.5 py-1 rounded-lg border border-violet-700 text-violet-200 hover:bg-violet-950/50" title="Pídele a Duncan una descripción, un PNJ, un encuentro… (solo lo ves tú)">
+                    ✨ Pedir ayuda a Duncan
                   </button>
-                  <button onClick={() => setIsDmTableOpen(true)} className="px-2.5 py-1 rounded-lg border border-violet-700 text-violet-200 hover:bg-violet-950/50" title="Mesa del DM: trampas y eventos">
-                    ⚙️ Trampa o evento
-                  </button>
-                </div>
-              )}
+                )}
+              </div>
               <StoryStream
                 messages={chronicle}
                 isGenerating={false}
@@ -2483,14 +2537,20 @@ export default function TavernApp({
             heroes={heroes}
             dmTools={{ askRolls, rollAsk: rollDmAsk, forceAsk: forceDmAsk, dropAsk: dropDmAsk, rollSecret, adjust: adjustParty }}
             trapTools={{ spring: springDmTrap, saveEvent: saveDmEvent, removeEvent: removeDmEvent }}
+            assistant={dmAssistant}
+            onOpenPrep={() => { setIsDmTableOpen(false); setIsDmPrepOpen(true); }}
             fightHeroes={encounter && encounter.status === 'active' ? sceneHeroes.filter(h => (encounter.heroIds || []).includes(h.id) && !(encounter.escaped || []).includes(h.id)) : null}
           />
         </OpenedOnce>
       )}
-      {humanDm && isDmSetupOpen && !encounter && (
+      {humanDm && isDmSetupOpen && (!encounter || dmSetupFrom.mode === 'prepare') && (
         <Suspense fallback={null}>
           <DmFightSetup
-            heroes={sceneHeroes}
+            key={`${dmSetupFrom.mode}:${dmSetupFrom.prepared?.id || 'new'}`}
+            mode={dmSetupFrom.mode}
+            prepared={dmSetupFrom.prepared}
+            onSavePrepared={savePreparedFight}
+            heroes={sceneHeroes.length ? sceneHeroes : placeholderHeroes(standIn.count, standIn.level)}
             world={world}
             terrain={terrainFor({ place: currentNode(world)?.name, desc: currentNode(world)?.desc, settlement: currentNode(world)?.settlement })}
             events={dmTable.events}
@@ -2498,6 +2558,20 @@ export default function TavernApp({
             rollDie={combatDie}
             onStart={startDmFight}
             onClose={() => setIsDmSetupOpen(false)}
+          />
+        </Suspense>
+      )}
+      {humanDm && isDmPrepOpen && (
+        <Suspense fallback={null}>
+          <DmPrepModal
+            prepared={dmTable.prepared}
+            events={dmTable.events}
+            heroes={encounter && encounter.status === 'active' ? sceneHeroes.filter(h => (encounter.heroIds || []).includes(h.id) && !(encounter.escaped || []).includes(h.id)) : heroes}
+            tools={prepTools}
+            canLaunch={!encounter && heroes.length > 0}
+            launchNote={encounter ? 'Hay un combate abierto: ciérralo antes de lanzar otro.' : 'Lanzarás los encuentros cuando haya personajes en el grupo. Mientras, puedes prepararlos.'}
+            standIn={heroes.length ? null : { ...standIn, onChange: setStandIn }}
+            onClose={() => setIsDmPrepOpen(false)}
           />
         </Suspense>
       )}
