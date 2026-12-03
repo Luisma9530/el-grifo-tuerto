@@ -69,6 +69,22 @@ describe('the end of a fight for the party', () => {
     expect(res.ended.map(e => e.name)).toEqual(['Brega', 'Tomás']);
   });
 
+  it('truce: no XP and no loot, no rescue; HP and lasting conditions stay, the fallen get up with 1 HP', () => {
+    let party = twoHeroes(40);
+    const [a, b] = ids(party);
+    const poisoned = createCondition({ id: 'envenenado', duration: { type: 'rest' } }, { targetUid: a });
+    party = { ...party, members: party.members.map(m => (m.id === a ? { ...m, hp: 5, conditions: [poisoned] } : down(m))) };
+    const before = party.members.map(m => m.xp);
+    const res = finishFight(party, { status: 'truce', xp: 0, heroIds: [a, b], enemies: [] }, { loot: { coins: 50, items: [{ id: 'l', name: 'Daga' }] }, receiverId: a });
+    expect(res.rescue).toBeNull();
+    expect(res.party.gold).toBe(40);
+    expect(res.party.members.map(m => m.xp)).toEqual(before);
+    expect(res.party.members[0].hp).toBe(5);
+    expect(hasCondition(res.party.members[0], 'envenenado')).toBe(true);
+    expect(res.party.members[0].inventory.some(i => i.id === 'l')).toBe(false);
+    expect(res.party.members[1].hp).toBe(1);
+  });
+
   it('defeat: Duncan picks everyone up at half HP and keeps half of the purse', () => {
     let party = twoHeroes(40);
     party = { ...party, members: party.members.map(down) };

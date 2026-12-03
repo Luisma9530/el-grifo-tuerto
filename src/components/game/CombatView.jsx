@@ -381,10 +381,12 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
         {over ? (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-amber-100 flex items-center gap-2">
-              {encounter.status === 'victory' ? <Flag className="w-4 h-4 text-emerald-400" /> : <Skull className="w-4 h-4 text-red-400" />}
+              {encounter.status === 'victory' || encounter.status === 'truce' ? <Flag className={`w-4 h-4 ${encounter.status === 'truce' ? 'text-sky-400' : 'text-emerald-400'}`} /> : <Skull className="w-4 h-4 text-red-400" />}
               {encounter.status === 'victory'
                 ? `¡Victoria! +${encounter.xp} PX${group ? ' para repartir' : ''}`
-                : encounter.status === 'fled' ? (group ? 'El grupo ha escapado del combate.' : 'Has escapado del combate.') : (group ? 'Todo el grupo ha caído.' : 'Has caído en combate.')}
+                : encounter.status === 'fled' ? (group ? 'El grupo ha escapado del combate.' : 'Has escapado del combate.')
+                  : encounter.status === 'truce' ? 'El combate acaba en tregua: nadie gana.'
+                    : (group ? 'Todo el grupo ha caído.' : 'Has caído en combate.')}
             </p>
             <div className="flex flex-wrap items-center gap-2">
               {endActions}

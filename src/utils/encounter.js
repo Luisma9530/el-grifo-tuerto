@@ -289,7 +289,7 @@ export function createEncounter(groups, party, rollDie, { surprise = null, openi
     order,
     enemies,
     heroIds: heroes.map(heroUid),
-    status: 'active', // active | victory | defeat | fled
+    status: 'active', // active | victory | defeat | fled | truce (only ended by a human DM)
     dodging: [],         // heroes that took the Dodge action (until their next turn)
     concentrations: {},  // heroUid -> { spellId, name, token } while that hero concentrates on a spell
     immunities: [],      // "enemyUid:actionId:heroUid": that hero resisted it and is immune for this fight
@@ -2527,7 +2527,7 @@ export function runEnemyTurns(encounter, party, rollDie) {
 }
 
 /**
- * After the fight: unconscious heroes of a won (or fled) fight get up with 1 HP.
+ * After the fight: unconscious heroes of a won (fled, or ended in a truce) fight get up with 1 HP.
  * (A lost fight is settled by Duncan's rescue.)
  */
 export function wakeAfterFight(heroes) {
@@ -2547,6 +2547,10 @@ export function describeEncounterResult(encounter, party) {
   if (encounter.status === 'victory') parts.push(`⚔️ ${who} gana el combate en ${encounter.round} ${encounter.round === 1 ? 'ronda' : 'rondas'}.`);
   if (encounter.status === 'defeat') parts.push(`💀 ${who} cae derrotado en combate.`);
   if (encounter.status === 'fled') parts.push(`🏃 ${who} huye del combate.`);
+  if (encounter.status === 'truce') {
+    const leave = by('active');
+    parts.push(`🕊️ El combate acaba en tregua: nadie gana.${leave.length ? ` Se marchan en paz: ${leave.join(', ')}.` : ''}`);
+  }
   if (dead.length) parts.push(`Abatidos: ${dead.join(', ')}.`);
   if (surrendered.length) parts.push(`Se rinden: ${surrendered.join(', ')}.`);
   if (fled.length) parts.push(`Huyen: ${fled.join(', ')}.`);
@@ -2985,11 +2989,18 @@ export function adjustEnemyHp(encounter, party, uid, amount, rollDie) {
 
 /**
  * The DM ends the fight: 'victory' (the creatures still standing give up and
- * leave: their XP counts) or 'fled' (the party withdraws: only the XP of the
- * creatures already overcome).
+ * leave: their XP counts), 'fled' (the party withdraws: only the XP of the
+ * creatures already overcome) or 'truce' (nobody wins: no XP, no loot; the
+ * creatures still standing stay alive, `active`, and leave with the fight; the
+ * heroes keep their HP and conditions, see finishFight).
  */
 export function endFightByDm(encounter, outcome) {
   if (!encounter || encounter.status !== 'active') return { ok: false, error: 'El combate ya ha terminado.' };
+  if (outcome === 'truce') {
+    const leave = activeEnemies(encounter).map(e => e.name);
+    const away = leave.length ? ` ${listNames(leave)} ${leave.length > 1 ? 'se marchan' : 'se marcha'} en paz.` : '';
+    return { ok: true, encounter: pushLog({ ...encounter, status: 'truce', xp: 0, move: null }, 'end', `🎭 El DM da el combate por terminado: tregua. Nadie gana.${away}`) };
+  }
   if (outcome === 'victory') {
     const routed = activeEnemies(encounter).map(e => e.name);
     let next = { ...encounter, enemies: encounter.enemies.map(e => (e.status === 'active' ? { ...e, status: 'fled' } : e)), move: null };

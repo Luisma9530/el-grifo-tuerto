@@ -46,7 +46,8 @@ export function restParty(party, kind, rollDie) {
 /**
  * Close a finished fight for the party.
  * - Effects that lasted turns or depended on the enemies end, for everyone.
- * - Victory or flight: unconscious members get up with 1 HP.
+ * - Victory, flight or truce: unconscious members get up with 1 HP (a truce
+ *   gives no XP and no loot; the rest of HP and conditions stay as they are).
  * - Victory: the coins go to the purse, the items to `receiverId`'s backpack.
  * - The XP of the fight is shared between the heroes who were in it
  *   (`encounter.heroIds`), unconscious ones included.
