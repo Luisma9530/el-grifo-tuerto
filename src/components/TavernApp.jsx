@@ -1946,17 +1946,24 @@ export default function TavernApp({
   const storyNotice = !room ? null
     : !canControl(room, room.hostId, character.id) ? `${character.name} lo juega ${playerName(room, controllerOf(room, character.id))}: elige a uno de los tuyos para actuar.`
       : isGenerating ? 'Duncan está respondiendo: lo que escribas esperará en la cola de la sala.' : null;
+  // A player leaves the room (removed or expelled): their characters stay and the host plays them
+  const dropPlayer = (playerId, drop) => {
+    const theirs = heroes.filter(h => ownerOf(room, h.id) === playerId).map(h => h.name);
+    drop();
+    if (theirs.length) setOnlineNotice(`${theirs.join(' y ')} ${theirs.length > 1 ? 'se quedan' : 'se queda'} en el grupo y ahora ${theirs.length > 1 ? 'los juegas' : 'lo juegas'} tú. Si quieres que se despida, hazlo desde su ficha («Despedir») o deja que lo cuente la historia.`);
+  };
   const hostOps = room ? {
     assign: (characterId, playerId) => online.update(r => (playerId
       ? claimCharacter(r, playerId, characterId, heroIds, { byHost: true })
       : releaseCharacter(r, r.claims[characterId], characterId, heroIds, { byHost: true })).room || r),
     breakTie: (characterId, playerId) => online.update(r => breakTie(r, characterId, playerId).room || r),
     closeVote: characterId => online.update(r => closeVote(r, characterId)),
-    remove: playerId => {
-      const theirs = heroes.filter(h => ownerOf(room, h.id) === playerId).map(h => h.name);
-      online.update(r => removePlayer(r, playerId));
-      if (theirs.length) setOnlineNotice(`${theirs.join(' y ')} ${theirs.length > 1 ? 'se quedan' : 'se queda'} en el grupo y ahora ${theirs.length > 1 ? 'los juegas' : 'lo juegas'} tú. Si quieres que se despida, hazlo desde su ficha («Despedir») o deja que lo cuente la historia.`);
-    },
+    remove: playerId => dropPlayer(playerId, () => online.update(r => removePlayer(r, playerId))),
+    // Expelled: out of the room and never back (room.js banPlayer); their characters, as with «Quitar»
+    expel: playerId => dropPlayer(playerId, () => online.expel(playerId)),
+    unban: playerId => online.unban(playerId),
+    // A new code (and signing key): whoever had the old one can't enter nor listen (useOnlineRoom.js)
+    changeCode: () => online.changeCode(),
     closeRoom: () => {
       online.close();
       setIsRoomOpen(false);
@@ -2533,6 +2540,7 @@ export default function TavernApp({
           me={room?.hostId}
           characters={heroes}
           link={room ? roomLink(room.code, onlineKind, undefined, online.print) : ''}
+          renewed={online.renewed}
           keys={room && !humanDm ? {
             lenders: online.lenders,
             counts: online.lentCounts,

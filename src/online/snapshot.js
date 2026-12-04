@@ -6,6 +6,7 @@
 // state and never get in (security.js checks it again before sending).
 
 import { publicFight } from '../utils/dmFightView';
+import { fogForPlayers } from '../utils/mapFog';
 
 export const MAX_CHRONICLE = 50;
 export const MAX_COMBAT_LOG = 50;
@@ -73,7 +74,8 @@ export const publicRoom = room => ({
  * Every section of the shared state.
  * @param game the host's state: { title, world, party, messages, suggestedActions, encounter, encounters, lanes,
  *   quests, events, summary, isGenerating, combatBusy, pendingRecruit, room, aiActive, dmAsks, shops, humanDm }
- *   humanDm: the fights go out as the players of a human DM see them (publicFight of dmFightView.js)
+ *   humanDm: the fights go out as the players of a human DM see them (publicFight of dmFightView.js),
+ *   and the world without the places nobody of the party knows (fogForPlayers of mapFog.js)
  *   dmAsks: the rolls a human DM asked for, already without the outcome the DM may have
  *   decided (publicAsks of dmRolls.js); only the known fields are copied again here
  */
@@ -97,7 +99,8 @@ export function buildSections(game) {
       lanes
     },
     party: game.party || null,
-    world: game.world || null,
+    // (with a human DM, the unknown places go without name nor description: no spoilers in the browser's tools)
+    world: (game.humanDm ? fogForPlayers(game.world) : game.world) || null,
     encounter,
     encounters,
     journal: {

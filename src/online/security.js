@@ -10,8 +10,10 @@
 //   checks every intent with it, so nobody else in the channel can act for that
 //   player (the channel is open to whoever knows the room code). A counter that
 //   only goes up stops replays.
+// - The host signs what it sends to the players too (hostSign.js), with the key
+//   whose fingerprint is the room code (roomCode.js).
 // - A simple rate limit per player keeps a flood from reaching the game (and the
-//   realtime service's message quota).
+//   realtime service's message quota): intents, hellos and `sync` (session.js).
 
 import { getStoredGeminiKeys } from '../utils/geminiKeys';
 
