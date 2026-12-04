@@ -178,7 +178,15 @@ Los números de línea son orientativos: confírmalos con grep.
   el jugador sube a la nube las partidas que quiera; las ya subidas se actualizan solas
   (`autoSync.js`) solo si la copia de la nube sigue siendo la última que sincronizó ese
   navegador. Si las dos copias cambiaron, se enseñan las dos fechas y elige el jugador.
-  La tabla tiene RLS: cada usuario solo ve y toca sus filas. El SQL se aplica a mano en el panel.
+  La tabla tiene RLS: cada usuario solo ve y toca sus filas, y como mucho 20 partidas por cuenta (disparador en
+  `supabase/migrations/`, `CLOUD_LIMIT` en `cloudSaves.js`; actualizar una que ya está siempre se puede). El SQL se aplica
+  a mano en el panel. El inicio de sesión usa PKCE (`flowType: 'pkce'`): el enlace mágico o Google vuelven con `?code=…`,
+  que solo sirve en el navegador que lo pidió.
+- **Claves de Gemini en el navegador:** solo `tavern_gemini_keys` (lista); el antiguo `tavern_gemini_key` se lee si no hay
+  lista y se borra al guardarla. En Ajustes (y al cerrar sesión, si se marca) se pueden borrar todas (`clearStoredGeminiKeys`).
+  Prestar una clave avisa de que el anfitrión puede verla.
+- **Cabeceras de Vercel:** `vercel.json` manda CSP (solo scripts propios; conecta con Gemini, `*.supabase.co` https/wss y
+  Google Fonts), anti-iframe y demás; `src/securityHeaders.test.js` lo comprueba. Un origen nuevo hay que añadirlo a la CSP.
 
 ## Convenciones
 
