@@ -59,7 +59,7 @@ Los componentes React solo llaman a esas funciones. `src/data` son tablas del SR
 | Zonas de inicio por origen | `utils/origins.js`, `data/startZones.js` |
 | Mundos y mapa | `data/gameData.js` (`PRESET_WORLDS`, `PRESET_CHARACTERS`), `components/game/WorldMapPanel.jsx`, `components/WorldForgeModal.jsx`; viajes en `TavernApp.handleTravelToNode`; niebla de guerra y fichas de cada miembro en `utils/mapFog.js` (`world.knownNodeIds`) |
 | Bestiario | `data/monsters.js`, `utils/bestiary.js` |
-| Online (salas) | `src/online/`: `transport.js` (Supabase o local, `onlineConfig`), `session.js` (anfitrión e invitado sin React), `useOnlineRoom.js` (hooks), `room.js` (sala, asientos, votos, cola, chat), `protocol.js` (`sanitizeIntent`, `applyIntent`), `snapshot.js` (qué se comparte), `security.js` (firmas ECDSA, `assertNoSecrets`), `actions.js`, `newHero.js`, `ownChanges.js` |
+| Online (salas) | `src/online/`: `transport.js` (Supabase o local, `onlineConfig`), `session.js` (anfitrión e invitado sin React), `useOnlineRoom.js` (hooks), `room.js` (sala, asientos, votos, cola, chat), `protocol.js` (`sanitizeIntent`, `applyIntent`), `snapshot.js` (qué se comparte), `security.js` (firmas ECDSA, `assertNoSecrets`, `createRateLimiter`), `roomCode.js` (el código de sala es la huella de la clave del anfitrión), `hostSign.js` (firma de `welcome`/`state`/`notice` y comprobación en el invitado), `actions.js`, `newHero.js`, `ownChanges.js` |
 | DM humano (fase 1: la mesa) | `utils/dmTable.js` (`campaign.dmTable`: notas, susurros, narración, tiradas sin CD), `online/dmRoom.js` (`room.mode = 'dm'`, peticiones al DM con enfriamiento `REQUEST_COOLDOWN_MS`), `online/whispers.js` (susurros cifrados al jugador y firmados por el anfitrión), UI `components/online/DmTableDrawer.jsx`, `DmRequests.jsx`; en `TavernApp` `humanDm` apaga a Duncan (`handleSendAction`) |
 | DM humano (fase 2: tiradas y retoques) | `utils/dmRolls.js` (`dmTable.asks`: tiradas pedidas con CD, ventaja y resultado decidido `forced` que nunca sale del DM, `publicAsks`; tiradas secretas al registro privado `dmTable.log`), `utils/dmAdjust.js` (`applyDmAdjustment`: oro, PX, PG, estados, objetos; nunca estadísticas base), intención `rollAnswer` en `protocol.js`, sección `dmAsks` en `snapshot.js`, UI `components/online/DmRollsPanel.jsx`, `DmAdjustPanel.jsx` (dentro de `DmTableDrawer`) y `DmAsksBanner.jsx` (invitado) |
 | DM humano (fase 3: combate y trampas) | `utils/dmCombat.js` (montar combate: `draftFight`, `placeInDraft`, `autoPlace`, `startDraft`; `moveEnemyByDm`; trampas fuera de combate `springTrapOutside`), sección «The fight of a human DM» al final de `encounter.js` (`encounter.dmControlled`, `dmEnemyAction`, `setDmControl`, `addReinforcements`, `removeEnemy`, `adjustEnemyHp`, `endFightByDm`, trampas ocultas `encounter.traps` con `placeTrap`/`trapOnHeroes`), `utils/traps.js` + `data/traps.js` (catálogo, eventos propios en `dmTable.events`), `utils/dmFightView.js` (`publicFight`: lo que ven los jugadores; sin importar el motor), UI `components/online/DmFightSetup.jsx`, `DmCombatView.jsx`, `DmTrapsPanel.jsx`, `TrapPicker.jsx` |
@@ -166,6 +166,14 @@ Los números de línea son orientativos: confírmalos con grep.
   la taberna (`drink`) y pasa objetos de su personaje a un compañero (`transfer`); el anfitrión lo comprueba
   y lo aplica. Los descansos los pide un jugador y el DM acepta o rechaza (`restRequest`, petición `rest`).
   Quién deja el grupo y abandonar misiones siguen siendo cosa del DM.
+- **Seguridad de las salas:** el código de sala (10 caracteres, se enseña «K7RM2-Q8XPA») es la huella de la clave de
+  firma del anfitrión (PBKDF2, `roomCode.js`); el anfitrión firma todo lo que manda a los jugadores y el invitado solo
+  acepta lo firmado por la clave de ese código (`hostSign.js`), con contador contra repeticiones y un `welcome` por `hello`.
+  Una sala guardada con código antiguo (6 caracteres) recibe el suyo nuevo al abrirse; «Cambiar código de sala» crea otra
+  clave (la sala, los asientos y las identidades se quedan; el jugador conserva su identidad por nombre). Expulsar
+  (`room.banned`, solo en el anfitrión) impide volver por id o por nombre. `hello` y `sync` pasan por el limitador; `sync`
+  solo de conectados. Con DM humano el mundo se envía con `fogForPlayers` (`mapFog.js`): los lugares que nadie conoce
+  van sin nombre ni descripción. Los canales siguen siendo públicos: quien tenga el código puede escuchar.
 - **Cuenta opcional:** sin iniciar sesión todo funciona igual (navegador + JSON). Con sesión,
   el jugador sube a la nube las partidas que quiera; las ya subidas se actualizan solas
   (`autoSync.js`) solo si la copia de la nube sigue siendo la última que sincronizó ese

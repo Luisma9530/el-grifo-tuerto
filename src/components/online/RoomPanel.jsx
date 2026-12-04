@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Check, Send, Crown, Vote, X, RotateCcw, Hourglass } from 'lucide-react';
+import { Copy, Check, Send, Crown, Vote, X, RotateCcw, Hourglass, RefreshCw } from 'lucide-react';
 import {
   playerList, ownerOf, controllerOf, claimOf, leftoverCharacters, voteTally, isConnected, playerName, isDmRoom
 } from '../../online/room';
 import { MAX_CHAT_TEXT } from '../../online/protocol';
+import { formatCode } from '../../online/room';
 import KeyLendingPanel from './KeyLendingPanel';
 
 /**
@@ -12,11 +13,15 @@ import KeyLendingPanel from './KeyLendingPanel';
  * queue of actions waiting for Duncan and the players' chat (Duncan never reads it).
  *
  * onIntent(intent): what this player asks (the host's own go through the same checks).
- * hostOps (host only): { assign(characterId, playerId|null), breakTie, closeVote, remove(playerId), closeRoom(), setShareScenes(on) }
+ * hostOps (host only): { assign(characterId, playerId|null), breakTie, closeVote, remove(playerId), closeRoom(), setShareScenes(on),
+ *   expel(playerId), unban(playerId), changeCode() }
+ * renewed (host only): the room got a new code when it opened (the players need the new link)
  * keys: the Gemini keys lent to the host (see KeyLendingPanel), or null to leave it out
  */
-export default function RoomPanel({ room, me, isHost = false, characters = [], link = '', onIntent, hostOps = null, compact = false, keys = null }) {
+export default function RoomPanel({ room, me, isHost = false, characters = [], link = '', onIntent, hostOps = null, compact = false, keys = null, renewed = false }) {
   const [copied, setCopied] = useState(false);
+  // (expelling and changing the code ask once more)
+  const [confirming, setConfirming] = useState(null); // 'code' | playerId
   const [text, setText] = useState('');
   const chatEnd = useRef(null);
   const chatLength = room?.chat?.length || 0;
@@ -56,7 +61,7 @@ export default function RoomPanel({ room, me, isHost = false, characters = [], l
         <div className="flex items-center justify-between gap-2">
           <div>
             <p className="text-[10px] uppercase tracking-wider text-sky-300/80 font-mono">Código de sala</p>
-            <p className="font-mono text-2xl font-bold tracking-[0.2em] text-sky-100 select-all">{room.code}</p>
+            <p className="font-mono text-2xl font-bold tracking-[0.15em] text-sky-100 select-all">{formatCode(room.code)}</p>
           </div>
           {link && (
             <button onClick={copy} className="px-2.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white font-bold flex items-center gap-1.5">
@@ -67,6 +72,22 @@ export default function RoomPanel({ room, me, isHost = false, characters = [], l
         </div>
         {link && <input readOnly value={link} onFocus={e => e.target.select()} aria-label="Enlace de la sala"
           className="mt-2 w-full bg-black/30 border border-sky-900/50 rounded-lg px-2 py-1 font-mono text-[10px] text-sky-200" />}
+        {hostOps && renewed && (
+          <p className="mt-2 text-[11px] text-amber-200">La sala tiene un código nuevo: pasa este enlace (o el código) a tus jugadores. El anterior ya no sirve.</p>
+        )}
+        {hostOps?.changeCode && (confirming === 'code' ? (
+          <div className="mt-2 rounded-lg border border-amber-900/60 bg-amber-950/20 p-2 text-[11px] text-amber-100 space-y-1.5">
+            <p>Quien tenga el código actual ya no podrá entrar ni ver la partida. Los jugadores siguen en la sala con sus personajes, pero tendrás que pasarles el enlace nuevo.</p>
+            <div className="flex gap-2">
+              <button onClick={() => { setConfirming(null); hostOps.changeCode(); }} className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold">Cambiar el código</button>
+              <button onClick={() => setConfirming(null)} className="px-2 py-1 rounded border border-stone-700 text-stone-300">Cancelar</button>
+            </div>
+          </div>
+        ) : (
+          <button onClick={() => setConfirming('code')} className="mt-2 text-[11px] text-sky-300 hover:underline flex items-center gap-1">
+            <RefreshCw className="w-3 h-3" /> Cambiar código de sala
+          </button>
+        ))}
       </section>
 
       {/* Players */}
@@ -81,12 +102,35 @@ export default function RoomPanel({ room, me, isHost = false, characters = [], l
                 ? <span className="px-1 rounded bg-violet-900/60 border border-violet-700/60 text-[9px] font-bold text-violet-100">DM</span>
                 : <Crown className="w-3 h-3 text-amber-400" aria-label="anfitrión" />)}
               {!p.connected && <span className="text-[10px] text-stone-500">sin conexión</span>}
-              {hostOps && !p.isHost && !p.connected && (
-                <button onClick={() => hostOps.remove(p.id)} className="ml-auto text-[10px] text-red-300 hover:underline">Quitar</button>
+              {hostOps && !p.isHost && (
+                <span className="ml-auto flex items-center gap-2">
+                  {!p.connected && <button onClick={() => hostOps.remove(p.id)} className="text-[10px] text-red-300 hover:underline" title="Lo quita de la lista; puede volver a entrar">Quitar</button>}
+                  {hostOps.expel && (confirming === p.id ? (
+                    <>
+                      <button onClick={() => { setConfirming(null); hostOps.expel(p.id); }} className="text-[10px] font-bold text-red-300 hover:underline">¿Expulsar a {p.name}?</button>
+                      <button onClick={() => setConfirming(null)} className="text-[10px] text-stone-400 hover:underline">No</button>
+                    </>
+                  ) : (
+                    <button onClick={() => setConfirming(p.id)} className="text-[10px] text-red-300 hover:underline" title="No podrá volver a entrar ni con ese nombre">Expulsar</button>
+                  ))}
+                </span>
               )}
             </li>
           ))}
         </ul>
+        {hostOps?.unban && room.banned?.length > 0 && (
+          <div className="mt-2 text-[11px] text-stone-400">
+            <p>Expulsados (no pueden entrar; para que tampoco vean la partida, cambia el código):</p>
+            <ul className="mt-1 space-y-0.5">
+              {room.banned.map(b => (
+                <li key={b.id} className="flex items-center gap-2">
+                  <span className="text-stone-500 line-through">{b.name || 'sin nombre'}</span>
+                  <button onClick={() => hostOps.unban(b.id)} className="ml-auto text-[10px] text-sky-300 hover:underline">Dejar entrar</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </section>
 
       {keys && <KeyLendingPanel room={room} me={me} isHost={isHost} {...keys} />}

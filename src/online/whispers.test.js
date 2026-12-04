@@ -5,6 +5,7 @@ import { createLocalTransport } from './transport';
 import { createHostSession, createGuestSession } from './session';
 import { createRoom } from './room';
 import { buildSections } from './snapshot';
+import { roomCodeOf } from './roomCode';
 
 const flush = async (n = 12) => {
   for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0));
@@ -72,17 +73,19 @@ describe('whispers in a room with a human DM (local transport)', () => {
   it('reach only their player, never in clear, and come back after a reload', async () => {
     const log = [];
     const bus = makeBus(log);
+    const signer = await createIdentity('s');
+    const CODE = await roomCodeOf(signer.publicJwk);
     const tab = selfId => {
-      const t = createLocalTransport({ code: 'ABC123', selfId, makeChannel: bus, heartbeatMs: 60_000 });
+      const t = createLocalTransport({ code: CODE, selfId, makeChannel: bus, heartbeatMs: 60_000 });
       transports.push(t);
       return t;
     };
     const whispers = {};
     const host = createHostSession({
       transport: tab('h'),
-      room: createRoom({ code: 'ABC123', hostId: 'h', hostName: 'Luisma', mode: 'dm' }),
+      room: createRoom({ code: CODE, hostId: 'h', hostName: 'Luisma', mode: 'dm' }),
       getGame: () => ({ characterIds: ['brena'], names: { brena: 'Brena' } }),
-      signer: await createIdentity('s'),
+      signer,
       getWhispers: id => whispers[id] || [],
       throttleMs: 0
     });
@@ -91,7 +94,7 @@ describe('whispers in a room with a human DM (local transport)', () => {
     await flush();
     const guest = async name => {
       const identity = await createIdentity();
-      const session = createGuestSession({ transport: tab(identity.id), identity, name, code: 'ABC123', helloRetryMs: 60_000 });
+      const session = createGuestSession({ transport: tab(identity.id), identity, name, code: CODE, helloRetryMs: 60_000 });
       sessions.push(session);
       return { identity, session };
     };
@@ -114,7 +117,7 @@ describe('whispers in a room with a human DM (local transport)', () => {
     sessions.splice(sessions.indexOf(ana.session), 1);
     ana.session.close();
     const identity = ana.identity;
-    const again = createGuestSession({ transport: tab(identity.id), identity, name: 'Ana', code: 'ABC123', helloRetryMs: 60_000 });
+    const again = createGuestSession({ transport: tab(identity.id), identity, name: 'Ana', code: CODE, helloRetryMs: 60_000 });
     sessions.push(again);
     await flush();
     await host.settle();

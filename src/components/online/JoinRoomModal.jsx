@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X, Wifi } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
-import { normalizeCode, cleanName } from '../../online/room';
+import { normalizeCode, cleanName, CODE_LENGTH, isOldCode, formatCode } from '../../online/room';
 
 /** Enter a friend's room with a name and the room code (no account). */
 export default function JoinRoomModal({ isOpen, onClose, onJoin, kind, initialCode = '', initialName = '' }) {
@@ -9,7 +9,9 @@ export default function JoinRoomModal({ isOpen, onClose, onJoin, kind, initialCo
   const [code, setCode] = useState(initialCode);
   const [name, setName] = useState(initialName);
   if (!isOpen) return null;
-  const ready = cleanName(name) && normalizeCode(code).length >= 4;
+  // (the code is the host's fingerprint: all of it; an older, shorter one opens nothing now)
+  const ready = cleanName(name) && normalizeCode(code).length === CODE_LENGTH;
+  const old = isOldCode(code) && normalizeCode(code).length === 6;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
@@ -33,9 +35,11 @@ export default function JoinRoomModal({ isOpen, onClose, onJoin, kind, initialCo
             </label>
             <label className="block">
               <span className="text-xs text-stone-400">Código de sala</span>
-              <input value={code} onChange={e => setCode(normalizeCode(e.target.value))} maxLength={12} placeholder="Ej: K7RM2Q"
-                className="mt-1 w-full bg-[#1a1523] border border-stone-700 focus:border-sky-500 rounded-lg px-3 py-2 text-lg font-mono tracking-[0.2em] text-sky-100 focus:outline-none" />
+              <input value={formatCode(code)} onChange={e => setCode(normalizeCode(e.target.value))} maxLength={CODE_LENGTH + 3} placeholder="Ej: K7RM2-Q8XPA"
+                className="mt-1 w-full bg-[#1a1523] border border-stone-700 focus:border-sky-500 rounded-lg px-3 py-2 text-lg font-mono tracking-[0.15em] text-sky-100 focus:outline-none" />
+              <span className="block mt-1 text-[11px] text-stone-500">{CODE_LENGTH} letras y números (el guion da igual).</span>
             </label>
+            {old && <p className="text-[11px] text-amber-200">Ese código es de una versión anterior y ya no sirve: pide a quien abre la sala el código nuevo (ahora tiene {CODE_LENGTH} caracteres).</p>}
             {kind === 'local' && <p className="text-[11px] text-amber-200">Modo de prueba: solo conecta pestañas de este navegador.</p>}
             <p className="text-[11px] text-stone-500">Para volver a tu personaje si te desconectas, entra con el mismo nombre desde este mismo navegador.</p>
             <button type="submit" disabled={!ready} className="w-full py-2.5 rounded-xl bg-sky-700 hover:bg-sky-600 disabled:opacity-50 text-white font-bold">

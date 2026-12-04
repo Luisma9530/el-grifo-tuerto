@@ -7,6 +7,7 @@ import { createLocalTransport } from './transport';
 import { createHostSession, createGuestSession } from './session';
 import { createRoom } from './room';
 import { buildSections } from './snapshot';
+import { roomCodeOf } from './roomCode';
 import { sanitizeIntent } from './protocol';
 import { sceneApiKeys, lentKeysByScene, sharedLentKeys } from '../utils/sceneKeys';
 
@@ -126,15 +127,16 @@ describe('lending a key in a room (local transport)', () => {
   let transports;
   let sessions;
   let signer;
+  let CODE;
   const tab = selfId => {
-    const t = createLocalTransport({ code: 'ABC123', selfId, makeChannel: bus, heartbeatMs: 60_000 });
+    const t = createLocalTransport({ code: CODE, selfId, makeChannel: bus, heartbeatMs: 60_000 });
     transports.push(t);
     return t;
   };
   const guest = async (name, { hostPrint = '' } = {}) => {
     const identity = await createIdentity();
     const transport = tab(identity.id);
-    const session = createGuestSession({ transport, identity, name, code: 'ABC123', hostPrint, helloRetryMs: 60_000 });
+    const session = createGuestSession({ transport, identity, name, code: CODE, hostPrint, helloRetryMs: 60_000 });
     sessions.push(session);
     return { identity, transport, session };
   };
@@ -148,11 +150,13 @@ describe('lending a key in a room (local transport)', () => {
     // The host has a key of its own in this browser
     localStorage.setItem('tavern_gemini_keys', JSON.stringify([{ id: 'k', label: 'Mía', key: HOST_KEY }]));
     bus = makeBus(log);
+    signer = await createIdentity('s');
+    CODE = await roomCodeOf(signer.publicJwk);
     host = createHostSession({
       transport: tab('h'),
-      room: createRoom({ code: 'ABC123', hostId: 'h', hostName: 'Luisma' }),
+      room: createRoom({ code: CODE, hostId: 'h', hostName: 'Luisma' }),
       getGame: () => ({ characterIds: ['brena', 'tobias'], names: { brena: 'Brena', tobias: 'Tobías' } }),
-      signer: (signer = await createIdentity('s')),
+      signer,
       onLending: ids => { lenders = ids; },
       throttleMs: 0
     });
@@ -342,7 +346,7 @@ describe('lending a key in a room (local transport)', () => {
     await flush();
     host = createHostSession({
       transport: tab('h'),
-      room: createRoom({ code: 'ABC123', hostId: 'h', hostName: 'Luisma' }),
+      room: createRoom({ code: CODE, hostId: 'h', hostName: 'Luisma' }),
       getGame: () => ({ characterIds: ['brena'], names: { brena: 'Brena' } }),
       signer,
       throttleMs: 0
@@ -357,11 +361,37 @@ describe('lending a key in a room (local transport)', () => {
     expect(host.lentKeys()).toEqual({ [ana.identity.id]: [ANA_KEY, ANA_KEY_2] });
   });
 
-  it('a player that came by the link lends only to the host of that link', async () => {
+  it('a player who typed the code lends only to the real host, even if a stranger answers too', async () => {
+    // Eve knows the code and runs a host of her own on the same channel, with her own key
+    const evil = createHostSession({
+      transport: tab('eve'),
+      room: createRoom({ code: CODE, hostId: 'eve', hostName: 'Eve' }),
+      getGame: () => ({ characterIds: ['brena'], names: { brena: 'Brena' } }),
+      signer: await createIdentity('s'),
+      throttleMs: 0
+    });
+    evil.publish(buildSections({ title: 'Falso', party: { members: [] }, messages: [] }));
+    await flush();
+    // Ana came without the link (hostPrint empty): the code alone says who the host is
+    const ana = await guest('Ana');
+    await flush();
+    expect(ana.session.state.hostId).toBe('h');
+    expect(ana.session.state.view.meta.title).toBe('Prueba');
+    expect((await ana.session.lendKey(ANA_KEY)).ok).toBe(true);
+    await flush();
+    await host.settle();
+    await evil.settle();
+    await flush();
+    expect(host.lentKeys()).toEqual({ [ana.identity.id]: [ANA_KEY] });
+    expect(evil.lentKeys()).toEqual({});
+    await evil.close();
+  });
+
+  it('a player that came by the link trusts only the host of that link (no entry, no lending)', async () => {
     const wrong = await keyPrint((await createIdentity('s')).publicJwk);
     const ana = await guest('Ana', { hostPrint: wrong });
     await flush();
-    expect(ana.session.state.status).toBe('joined');
+    expect(ana.session.state.status).toBe('joining');
     expect(ana.session.state.lending.ready).toBe(false);
     expect((await ana.session.lendKey(ANA_KEY)).ok).toBe(false);
     await flush();

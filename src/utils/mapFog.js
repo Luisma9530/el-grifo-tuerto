@@ -34,6 +34,9 @@
 // in each member, see party.js), and `mine` for the characters this screen plays.
 // Online, `visibleMarkers` keeps only the members a player may see: theirs and
 // those their characters know (see splitParty.js: who knows whom).
+//
+// With a human DM the host sends the players the world through `fogForPlayers`:
+// the places nobody knows go without name nor description (see snapshot.js).
 
 import { isSplit, groupOf, knows, chronicleKey } from './splitParty';
 import { PARTY_COLORS } from './party';
@@ -139,6 +142,24 @@ export function memberView(world, memberIds = null, { strict = false } = {}) {
   if (!hasFog(world) || !world.knownBy) return world;
   if (!memberIds?.length) return strict ? { ...world, knownNodeIds: [] } : world;
   return { ...world, knownNodeIds: knownIdsFor(world, memberIds) };
+}
+
+/**
+ * The world as it is sent to the players of a human DM (snapshot.js): the places
+ * nobody of the party knows keep only what the map needs to draw them as unknown
+ * and to venture into them (id, position, status), without their name, description
+ * or anything the DM wrote there. Each player's screen still shows only what their
+ * characters know (`memberView`). A world without fog goes as it is.
+ */
+export function fogForPlayers(world) {
+  if (!hasFog(world) || !Array.isArray(world.mapNodes)) return world;
+  const known = new Set(world.knownNodeIds);
+  const mapNodes = world.mapNodes.map(n => (known.has(n.id) ? n : { id: n.id, name: '', desc: '', settlement: null, status: n.status, x: n.x, y: n.y }));
+  return {
+    ...world,
+    mapNodes,
+    ...(Array.isArray(world.startZones) ? { startZones: world.startZones.filter(z => known.has(z?.id)) } : {})
+  };
 }
 
 /**
