@@ -13,8 +13,11 @@
 //          user: { id, email } | null, error: string | null, notice: string | null }
 
 import { useSyncExternalStore } from 'react';
-import { getSupabaseClient, supabaseSettings } from '../online/supabaseClient';
+import {
+  getSupabaseClient, supabaseSettings, hasPendingSignIn, isAuthRedirect, failedLinkMessage, cleanAuthUrl
+} from '../online/supabaseClient';
 import { clearCloudLinks } from './cloudSaves';
+import { clearStoredGeminiKeys } from '../utils/geminiKeys';
 
 let state = { status: supabaseSettings() ? 'off' : 'unavailable', user: null, error: null, notice: null };
 const listeners = new Set();
@@ -69,17 +72,24 @@ export function startCloudAccount() {
   if (state.status === 'unavailable') return Promise.resolve(null);
   if (starting) return starting;
   const linkError = redirectError();
+  // Read before the library swaps the code for a session (it then clears it)
+  const { hash, search } = window.location;
+  const fromLink = isAuthRedirect(hash, search);
+  const pending = hasPendingSignIn();
   setState({ status: 'loading', error: null });
   starting = getSupabaseClient().then(async client => {
     const { data } = await client.auth.getSession();
-    setState({ status: data?.session ? 'signed-in' : 'signed-out', user: plainUser(data?.session?.user), error: linkError });
+    const signedIn = Boolean(data?.session);
+    const error = linkError || (fromLink ? failedLinkMessage({ hash, search, signedIn, pending }) : null);
+    setState({ status: signedIn ? 'signed-in' : 'signed-out', user: plainUser(data?.session?.user), error });
     client.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') clearCloudLinks();
       setState({ status: session ? 'signed-in' : 'signed-out', user: plainUser(session?.user) });
     });
-    if (linkError) {
+    if (fromLink) {
+      // A code that did not sign in (or an old link) must not stay in the address
       try {
-        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+        window.history.replaceState(window.history.state, '', cleanAuthUrl(window.location.pathname, window.location.search, window.location.hash));
       } catch { /* not important */ }
     }
     return client;
@@ -147,11 +157,19 @@ export function signInWithGoogle() {
   });
 }
 
-export function signOut() {
+/** Sign out. `wipeGeminiKeys`: also remove this browser's Gemini keys (shared computers). */
+export function signOut({ wipeGeminiKeys = false } = {}) {
   return run(async client => {
     const { error } = await client.auth.signOut();
     clearCloudLinks();
-    return { error, notice: error ? null : 'Has cerrado la sesión. Tus partidas de este navegador siguen aquí.' };
+    // Wiped even if Supabase failed: the player asked for them to be gone
+    if (wipeGeminiKeys) clearStoredGeminiKeys();
+    if (error) return { error };
+    return {
+      notice: wipeGeminiKeys
+        ? 'Has cerrado la sesión y se han borrado tus claves de Gemini de este navegador. Tus partidas de este navegador siguen aquí.'
+        : 'Has cerrado la sesión. Tus partidas de este navegador siguen aquí.'
+    };
   });
 }
 

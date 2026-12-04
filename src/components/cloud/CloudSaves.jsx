@@ -3,6 +3,8 @@ import { Cloud, CloudDownload, LogOut, Mail, KeyRound, Play, Trash2, RefreshCw, 
 import {
   signInWithMagicLink, signInWithPassword, signUpWithPassword, signInWithGoogle, signOut, clearCloudMessages
 } from '../../cloud/cloudAccount';
+import { CLOUD_LIMIT, CLOUD_LIMIT_MESSAGE } from '../../cloud/cloudSaves';
+import { getStoredGeminiKeys } from '../../utils/geminiKeys';
 
 const fullDate = iso => {
   const date = new Date(iso || 0);
@@ -23,6 +25,8 @@ export function CloudAccountBox({ account }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [sending, setSending] = useState(false);
+  // Shared computers: also wipe this browser's Gemini keys on signing out
+  const [wipeKeys, setWipeKeys] = useState(false);
 
   const act = async (fn) => {
     setSending(true);
@@ -62,13 +66,27 @@ export function CloudAccountBox({ account }) {
           </p>
           <button
             type="button"
-            onClick={() => act(signOut)}
+            onClick={() => act(async () => {
+              await signOut({ wipeGeminiKeys: wipeKeys });
+              setWipeKeys(false);
+            })}
             disabled={sending}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-700 text-stone-300 text-xs disabled:opacity-50"
           >
             <LogOut className="w-3.5 h-3.5" /> Cerrar sesión
           </button>
         </div>
+        {getStoredGeminiKeys().length > 0 && (
+          <label className="flex items-start gap-2 text-[11px] text-stone-400 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={wipeKeys}
+              onChange={e => setWipeKeys(e.target.checked)}
+              className="mt-0.5 accent-amber-500"
+            />
+            <span>Al cerrar sesión, borrar también mis claves de Gemini de este navegador (recomendable en un ordenador compartido).</span>
+          </label>
+        )}
         {messages}
       </div>
     );
@@ -172,7 +190,7 @@ export function CloudCampaignList({ cloud }) {
       <div className="flex items-center justify-between">
         <h4 className="font-cinzel text-sm font-bold text-sky-200 flex items-center gap-2">
           <CloudDownload className="w-4 h-4 text-sky-400" /> En la nube
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-600/30">{rows.length}</span>
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-600/30" title={`Como mucho ${CLOUD_LIMIT} partidas por cuenta`}>{rows.length}/{CLOUD_LIMIT}</span>
         </h4>
         <button
           type="button"
@@ -186,6 +204,9 @@ export function CloudCampaignList({ cloud }) {
         </button>
       </div>
       {listError && <p className="text-xs text-red-300">{listError}</p>}
+      {!listError && rows.length >= CLOUD_LIMIT && (
+        <p className="text-xs text-amber-300">{CLOUD_LIMIT_MESSAGE}</p>
+      )}
       {!loading && !listError && rows.length === 0 && (
         <p className="text-xs text-stone-500 italic">
           Aún no tienes partidas en la nube. Usa el botón de la nube de una partida de abajo para subirla.

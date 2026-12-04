@@ -15,7 +15,7 @@ import { supabaseSettings, hasStoredSession, isAuthRedirect } from './online/sup
 import { normalizeCode } from './online/room';
 import { storedPlayerName, storePlayerName } from './online/playerName';
 import { PRESET_WORLDS, PRESET_CHARACTERS } from './data/gameData';
-import { getStoredGeminiKeys } from './utils/geminiKeys';
+import { getStoredGeminiKeys, GEMINI_KEYS_EVENT } from './utils/geminiKeys';
 import { lazyWithPreload, whenIdle } from './utils/lazyWithPreload';
 import {
   readSavedCampaigns,
@@ -70,6 +70,13 @@ export default function App() {
   const [activeWorld, setActiveWorld] = useState(PRESET_WORLDS[0]);
   const [activeCharacter, setActiveCharacter] = useState(PRESET_CHARACTERS[0]);
   const [geminiKeys, setGeminiKeys] = useState(() => getStoredGeminiKeys());
+
+  // Keys added or wiped elsewhere (Ajustes, signing out with "borrar mis claves")
+  useEffect(() => {
+    const refresh = () => setGeminiKeys(getStoredGeminiKeys());
+    window.addEventListener(GEMINI_KEYS_EVENT, refresh);
+    return () => window.removeEventListener(GEMINI_KEYS_EVENT, refresh);
+  }, []);
   
   // Persistent Campaign State
   // Read raw here (see campaignIndex.js): the game screen brings it up to date

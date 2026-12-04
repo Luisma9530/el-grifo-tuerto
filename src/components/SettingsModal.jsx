@@ -1,29 +1,47 @@
 import React, { useState, useEffect } from 'react';
 import { useEscapeKey } from '../hooks/useEscapeKey';
-import { X, Key, Volume2, Trash2, Check, Sparkles, BookOpen, Dice5 } from 'lucide-react';
+import { X, Key, Volume2, Trash2, Check, Sparkles, BookOpen, Dice5, ShieldAlert } from 'lucide-react';
 import { is3DDiceEnabled, set3DDiceEnabled } from '../dice3d/controller';
 import { tavernAudio } from '../utils/audio';
+import { getStoredGeminiKeys, setMainGeminiKey, clearStoredGeminiKeys } from '../utils/geminiKeys';
 
-export default function SettingsModal({ isOpen, onClose, onClearData, onOpenGeminiConnect, onOpenCampaigns }) {
+export default function SettingsModal({ isOpen, onClose, onClearData, onOpenGeminiConnect, onOpenCampaigns, onKeysUpdated }) {
   useEscapeKey(isOpen, onClose);
   const [apiKey, setApiKey] = useState('');
   const [saved, setSaved] = useState(false);
+  const [keysCount, setKeysCount] = useState(0);
+  const [wiped, setWiped] = useState(false);
   const [dice3D, setDice3D] = useState(() => is3DDiceEnabled());
   const [sfxOn, setSfxOn] = useState(() => !tavernAudio.muted);
   const [ambienceOn, setAmbienceOn] = useState(() => Boolean(tavernAudio.isAmbiencePlaying));
 
   useEffect(() => {
-    const stored = localStorage.getItem('tavern_gemini_key') || '';
-    setApiKey(stored);
+    const keys = getStoredGeminiKeys();
+    setApiKey(keys[0]?.key || '');
+    setKeysCount(keys.length);
+    setWiped(false);
   }, [isOpen]);
 
   if (!isOpen) return null;
 
   const handleSaveKey = (e) => {
     e.preventDefault();
-    localStorage.setItem('tavern_gemini_key', apiKey.trim());
+    if (apiKey.trim().length <= 10) return;
+    const keys = setMainGeminiKey(apiKey);
+    setKeysCount(keys.length);
+    onKeysUpdated?.(keys);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
+  };
+
+  const handleWipeKeys = () => {
+    const what = keysCount === 1 ? 'tu clave de Gemini' : `tus ${keysCount} claves de Gemini`;
+    if (!window.confirm(`¿Borrar ${what} de este navegador? Tus partidas no se tocan. Para volver a jugar con Duncan tendrás que pegarla otra vez.`)) return;
+    clearStoredGeminiKeys();
+    setApiKey('');
+    setKeysCount(0);
+    setWiped(true);
+    onKeysUpdated?.([]);
   };
 
   return (
@@ -93,12 +111,33 @@ export default function SettingsModal({ isOpen, onClose, onClearData, onOpenGemi
               <span>{saved ? 'Guardada' : 'Guardar'}</span>
             </button>
           </form>
-          {apiKey && (
+          {keysCount > 0 && (
             <p className="text-[11px] text-emerald-400 mt-2 font-mono flex items-center gap-1">
               <Sparkles className="w-3 h-3" />
               <span>Modo Gemini activado para respuestas en vivo.</span>
             </p>
           )}
+
+          {/* Shared computers: wipe the keys */}
+          <div className="mt-4 pt-4 border-t border-stone-800">
+            <p className="text-xs text-stone-400 leading-relaxed flex gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                Tus claves se guardan solo en este navegador, sin cifrar. <strong className="text-stone-200">Si juegas en un ordenador
+                compartido</strong> (biblioteca, trabajo, casa de un amigo), bórralas al terminar: quien use el navegador después podría
+                usarlas. También puedes borrarlas al cerrar sesión de tu cuenta.
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={handleWipeKeys}
+              disabled={keysCount === 0}
+              className="mt-3 px-3 py-1.5 rounded-lg bg-red-900/40 hover:bg-red-800 text-red-200 text-xs font-semibold border border-red-700/50 transition-colors disabled:opacity-40 disabled:hover:bg-red-900/40"
+            >
+              {keysCount === 0 ? 'No hay claves en este navegador' : `Borrar mis claves de Gemini de este navegador (${keysCount})`}
+            </button>
+            {wiped && <p className="text-[11px] text-emerald-400 mt-2">Claves borradas de este navegador.</p>}
+          </div>
         </div>
 
         {/* 3D dice */}

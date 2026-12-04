@@ -7,6 +7,7 @@ import WorldMapPanel from './game/WorldMapPanel';
 import { MobileTabBar, SideColumn } from './game/GameLayout';
 import { PRESET_WORLDS, PRESET_CHARACTERS } from '../data/gameData';
 import { generateDMResponse, rollDie, getStoredGeminiKeys, getModifierNumber } from '../utils/gameEngine';
+import { GEMINI_KEYS_EVENT } from '../utils/geminiKeys';
 import { castSpell, describeCast, spellCures, cureWithSpell } from '../utils/spellcasting';
 import { opponentFromText, targetAC, rollTargetSave } from '../utils/checks';
 import {
@@ -203,6 +204,13 @@ export default function TavernApp({
   const isAudioActive = Boolean(tavernAudio.isAmbiencePlaying);
   const [mobileTab, setMobileTab] = useState('story'); // 'story' | 'party' | 'map'
   const [geminiKeys, setGeminiKeys] = useState(() => getStoredGeminiKeys());
+
+  // Keys added or wiped elsewhere (Ajustes, signing out with "borrar mis claves")
+  useEffect(() => {
+    const refresh = () => setGeminiKeys(getStoredGeminiKeys());
+    window.addEventListener(GEMINI_KEYS_EVENT, refresh);
+    return () => window.removeEventListener(GEMINI_KEYS_EVENT, refresh);
+  }, []);
 
   // Lanes. While the party is apart, each group is a "system" of its own running in
   // parallel: its call to Duncan, its dice, its fight, its queue online. A lane is a

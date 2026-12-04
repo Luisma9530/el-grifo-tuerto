@@ -21,6 +21,11 @@
 // has the hash this browser synced last; otherwise it stops and leaves the
 // conflict for the player.
 //
+// At most CLOUD_LIMIT campaigns per account: a trigger in the database refuses
+// a new row past it (supabase/migrations/20261204000000_cloud_campaigns_limit.sql);
+// updating a campaign already in the cloud always works. The game shows
+// CLOUD_LIMIT_MESSAGE when it happens.
+//
 // No Gemini key travels: they live apart from campaigns, and `toCloudRow`
 // refuses any campaign that contains one (containsSecret, see security.js).
 
@@ -30,6 +35,9 @@ export const CLOUD_TABLE = 'cloud_campaigns';
 export const CLOUD_LINKS_KEY = 'tavern_cloud_links';
 // Well under the 5 MB the table allows (and the browser's own storage)
 export const MAX_CLOUD_BYTES = 4 * 1024 * 1024;
+// Same number as the trigger in supabase/migrations/20261204000000_cloud_campaigns_limit.sql
+export const CLOUD_LIMIT = 20;
+export const CLOUD_LIMIT_MESSAGE = `Ya tienes ${CLOUD_LIMIT} partidas en la nube, el máximo por cuenta. Borra alguna partida de la nube para subir más.`;
 const LIST_COLUMNS = 'id, title, summary, content_hash, updated_at, uploaded_at';
 
 /** JSON with object keys sorted, so equal content always gives the same text. */
@@ -148,6 +156,15 @@ export function clearCloudLinks(storage = globalThis.localStorage) {
 
 const failure = (error, fallback) => new Error(error?.message ? `${fallback} (${error.message})` : fallback);
 
+/** Did the database refuse the upload because the account is at CLOUD_LIMIT? */
+export function isCloudLimitError(error) {
+  return /cloud_campaigns_limit/.test(`${error?.message || ''} ${error?.details || ''}`);
+}
+
+const uploadFailure = error => (isCloudLimitError(error)
+  ? Object.assign(new Error(CLOUD_LIMIT_MESSAGE), { code: 'cloud_limit' })
+  : failure(error, 'No se pudo subir la partida a la nube.'));
+
 /** The signed-in user's cloud campaigns (without their data), newest first. */
 export async function listCloudCampaigns(client) {
   const { data, error } = await client.from(CLOUD_TABLE).select(LIST_COLUMNS).order('updated_at', { ascending: false });
@@ -182,7 +199,7 @@ export async function uploadCampaign(client, campaign, { userId = null, expected
   }
   const { error } = await client.from(CLOUD_TABLE)
     .upsert({ ...row, ...(userId ? { user_id: userId } : {}), uploaded_at: new Date().toISOString() }, { onConflict: 'user_id,id' });
-  if (error) throw failure(error, 'No se pudo subir la partida a la nube.');
+  if (error) throw uploadFailure(error);
   return { hash: row.content_hash };
 }
 
