@@ -4,7 +4,8 @@ import {
 } from './encounter';
 import { buildCharacter, emptyDraft, sanitizeDraft } from './characterBuilder';
 import { attackOptions } from './combat';
-import { addCondition, createCondition } from './conditions';
+import { addCondition, createCondition, hasCondition } from './conditions';
+import { makeItem } from './items';
 import { getMonster } from './bestiary';
 import { positionOf, distance } from './battlemap';
 import { autoFight, simulateMany, dieFrom, quickHero, setPotions } from './simulator';
@@ -38,6 +39,7 @@ const cleric = (name, id, patch = {}) => ({
 });
 
 const m = id => getMonster(id);
+const poisonedHero = h => addCondition(h, createCondition({ id: 'envenenado', duration: { rest: 'short' } }, { targetUid: h.id })).creature;
 const tough = { hp: 200, maxHp: 200 };
 const seeded = seed => {
   let s = seed;
@@ -154,6 +156,38 @@ describe('a fight on the battle map', () => {
     expect(far.error).toContain('a su lado');
     const close = onBoard([{ monster: m('ogre') }], party, { a: [7, 9], b: [8, 9], 'ogre-1': [11, 0] }, { turn: 'a' });
     expect(playerAction(close, party, { type: 'potion', itemId: potion.id, targetUid: 'b' }, dice(4)).ok).toBe(true);
+  });
+
+  it('an Antidote is a Bonus Action and is handed only to an ally at your side', () => {
+    const antidote = makeItem('gear:antidote', { id: 'x' });
+    const sick = poisonedHero(fighter('Tora', 'b'));
+    const party = [fighter('Brega', 'a', { inventory: [antidote] }), sick];
+    const far = playerAction(onBoard([{ monster: m('ogre') }], party, { a: [2, 9], b: [8, 9], 'ogre-1': [11, 0] }, { turn: 'a' }), party, { type: 'potion', itemId: 'x', targetUid: 'b' }, dice(4));
+    expect(far.ok).toBe(false);
+    expect(far.error).toContain('a su lado');
+    const close = onBoard([{ monster: m('ogre') }], party, { a: [7, 9], b: [8, 9], 'ogre-1': [11, 0] }, { turn: 'a' });
+    const given = playerAction(close, party, { type: 'potion', itemId: 'x', targetUid: 'b' }, dice(4));
+    expect(given.ok).toBe(true);
+    expect(given.encounter.bonusUsed).toBe(true);
+    expect(given.encounter.actionUsed).toBeFalsy();
+    expect(texts(given.encounter)).toContain('Brega da Antídoto a Tora como acción adicional: Tora se libra de: Envenenado.');
+    const tora = given.heroes.find(h => h.id === 'b');
+    expect(hasCondition(tora, 'envenenado')).toBe(false);
+    expect(given.heroes.find(h => h.id === 'a').inventory.some(i => i.id === 'x')).toBe(false);
+    // Nobody poisoned: refused, nothing spent
+    const healthy = [party[0], fighter('Tora', 'b')];
+    const wasted = playerAction(onBoard([{ monster: m('ogre') }], healthy, { a: [7, 9], b: [8, 9], 'ogre-1': [11, 0] }, { turn: 'a' }), healthy, { type: 'potion', itemId: 'x', targetUid: 'b' }, dice(4));
+    expect(wasted.ok).toBe(false);
+  });
+
+  it('an Antitoxin drunk in combat protects until a short rest; the turn goes on', () => {
+    const hero = fighter('Brega', 'a', { inventory: [makeItem('gear:antitoxin', { id: 't' })] });
+    const enc = onBoard([{ monster: m('ogre') }], [hero], { a: [2, 9], 'ogre-1': [11, 0] }, { turn: 'a' });
+    const res = playerAction(enc, [hero], { type: 'potion', itemId: 't' }, dice(4));
+    expect(res.ok).toBe(true);
+    expect(currentHeroUid(res.encounter)).toBe('a');
+    expect(texts(res.encounter)).toContain('Brega usa Antitoxina como acción adicional: Brega tiene ventaja en las salvaciones contra el veneno hasta un descanso corto.');
+    expect(hasCondition(res.heroes[0], 'antitoxina')).toBe(true);
   });
 
   it('standing up from prone costs half the movement', () => {

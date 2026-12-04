@@ -28,7 +28,7 @@
 
 import { TRAP_CATALOG } from '../data/traps';
 import { parseDice } from './spellcasting';
-import { rollSave, abilityName, conditionName } from './conditions';
+import { rollSave, poisonExtra, abilityName, conditionName } from './conditions';
 import { clampDC, DEFAULT_DC } from './checks';
 
 export const TRAP_ABILITIES = ['fue', 'des', 'con', 'int', 'sab', 'car'];
@@ -133,7 +133,7 @@ export function trapConditionSpec(trap) {
  */
 export function rollTrap(creature, trap, saveBonus, rollDie) {
   const t = normalizeTrap(trap);
-  const save = t.save ? rollSave(creature, t.save, saveBonus, t.dc, rollDie) : null;
+  const save = t.save ? rollSave(creature, t.save, saveBonus, t.dc, rollDie, poisonExtra({ conditions: [t.condition], damageTypes: [t.damageType] })) : null;
   const saved = Boolean(save?.success);
   const parsed = t.damage ? parseDice(t.damage) : null;
   const rolled = parsed ? Array.from({ length: parsed.count }, () => rollDie(parsed.sides)).reduce((a, b) => a + b, 0) + parsed.bonus : 0;

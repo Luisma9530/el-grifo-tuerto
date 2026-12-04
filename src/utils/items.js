@@ -1,5 +1,6 @@
 // What an inventory item is worth and weighs, how to make new items for the
-// shops and the loot, coins, and healing potions. Pure functions.
+// shops and the loot, coins, healing potions, and consumables that act on
+// conditions (Antidote, Antitoxin: `cures` / `grants`, see applyCuringItem). Pure functions.
 //
 // The game sets every price from the SRD tables (data/weapons.js, armor.js,
 // gear.js): the AI never decides prices or gold.
@@ -8,6 +9,7 @@ import { WEAPONS, WEAPON_COSTS, PROPERTY_NAMES } from '../data/weapons';
 import { ARMORS, ARMOR_CATEGORY_NAMES } from '../data/armor';
 import { POTIONS, POTION_NAME_HINTS, GEAR, GEAR_NAME_HINTS } from '../data/gear';
 import { weaponForItem, armorForItem } from './equipment';
+import { cureConditions, removeConditions, addCondition, createCondition, conditionName } from './conditions';
 
 // ---------------------------------------------------------------------------
 // Coins: the sheet keeps gold pieces with copper precision (0,01 po)
@@ -175,7 +177,9 @@ export function makeItem(key, { id = newItemId() } = {}) {
     ...base,
     type: gear.type,
     gearId: gear.id,
-    ...(gear.uses ? { uses: gear.uses, effect: gear.effect } : {})
+    ...(gear.uses ? { uses: gear.uses, effect: gear.effect } : {}),
+    ...(gear.cures ? { cures: gear.cures } : {}),
+    ...(gear.grants ? { grants: gear.grants } : {})
   };
 }
 
@@ -215,6 +219,13 @@ export const formatKg = kg => `${String(Math.round(kg * 100) / 100).replace('.',
 // Drinking a healing potion (in or out of combat)
 // ---------------------------------------------------------------------------
 
+/** The inventory after spending one use of `item` (an item without uses goes in one go). */
+function spendOne(inventory, item) {
+  return (inventory || [])
+    .map(i => (i.id === item.id && i.uses !== undefined ? { ...i, uses: i.uses - 1 } : i))
+    .filter(i => i.id !== item.id || (i.uses !== undefined && i.uses > 0));
+}
+
 /**
  * Drink a healing potion (or any consumable that heals): roll its dice, add
  * the hit points and spend one use.
@@ -232,11 +243,7 @@ export function drinkPotion(character, itemId, rollDie) {
   const total = dice.reduce((a, b) => a + b, 0) + bonus;
   const maxHp = Math.max(1, Number(character.maxHp) || 1);
   const hp = Math.min(maxHp, Math.max(0, Number(character.hp) || 0) + total);
-  const inventory = character.inventory
-    .map(i => (i.id === item.id && i.uses !== undefined ? { ...i, uses: i.uses - 1 } : i))
-    .filter(i => i.id !== item.id || i.uses === undefined || i.uses > 0)
-    // A consumable without uses is spent in one go
-    .filter(i => i.id !== item.id || i.uses !== undefined);
+  const inventory = spendOne(character.inventory, item);
   return {
     ok: true,
     character: { ...character, hp, inventory },
@@ -244,4 +251,69 @@ export function drinkPotion(character, itemId, rollDie) {
     roll: { dice, sides, bonus, total },
     healed: hp - (Number(character.hp) || 0)
   };
+}
+
+// ---------------------------------------------------------------------------
+// Consumables that act on conditions (in or out of combat)
+// ---------------------------------------------------------------------------
+//
+// item.cures  { ids, count?, exhaustion? }  conditions it ends (the shape of the
+//             spells' `cures`, data/spellConditions.js; the same logic, cureConditions)
+// item.grants { id, duration }              a condition it gives (Antitoxin: Advantage
+//             on saves against poison until a short rest; see conditions.js)
+// Older items without the fields take them from the gear table (gearId or name).
+
+/** What a consumable does to conditions ({ cures, grants }), or null. Spent items: null. */
+export function curingEffect(item) {
+  if (!item || (item.uses !== undefined && item.uses <= 0)) return null;
+  const entry = catalogEntry(item);
+  const gear = entry?.kind === 'gear' ? getGear(entry.id) : null;
+  const cures = item.cures || gear?.cures || null;
+  const grants = item.grants || gear?.grants || null;
+  return cures || grants ? { cures, grants } : null;
+}
+
+/** "Cura: envenenado" / "Da: Antitoxina", for the buttons. */
+export function describeCuringEffect(item) {
+  const effect = curingEffect(item);
+  if (!effect) return '';
+  const parts = [];
+  if (effect.cures?.ids?.length) parts.push(`cura ${effect.cures.ids.map(id => conditionName(id).toLowerCase()).join(', ')}`);
+  if (effect.grants) parts.push(`da ${conditionName(effect.grants.id).toLowerCase()}`);
+  return parts.join(' · ');
+}
+
+/**
+ * Use a consumable that cures or protects (Antidote, Antitoxin) on its owner or,
+ * with `on`, on an ally (in combat the caller checks that the ally is next to them).
+ * One use is spent from `character`'s inventory. It is refused when it would do
+ * nothing (nothing to cure and nothing to give), so it isn't wasted.
+ * @param character  who has the item
+ * @param {{ on?: object }} options  the ally's sheet (none: the owner)
+ * @returns {{ ok: false, error } | { ok: true, character, ally: object|null, item, cured: string[], granted: string|null }}
+ *   character: the owner (inventory spent; cured too when used on themselves); ally: the ally, cured
+ */
+export function applyCuringItem(character, itemId, { on = null } = {}) {
+  const item = (character?.inventory || []).find(i => i.id === itemId);
+  const effect = curingEffect(item);
+  if (!item || !effect) return { ok: false, error: 'No tienes ese objeto.' };
+  const target = on || character;
+  let { creature, cured } = cureConditions(target, effect.cures);
+  let granted = null;
+  if (effect.grants) {
+    // Drinking it again starts it over (it doesn't stack)
+    creature = removeConditions(creature, c => c.id === effect.grants.id).creature;
+    const added = addCondition(creature, createCondition(effect.grants, { targetUid: target.id || 'player' }));
+    if (added.added) {
+      creature = added.creature;
+      granted = conditionName(effect.grants.id);
+    }
+  }
+  if (!cured.length && !granted) {
+    const what = (effect.cures?.ids || []).map(id => conditionName(id).toLowerCase()).join(' ni ');
+    return { ok: false, error: `${target.name || 'Nadie'} no está ${what || 'afectado'}: guarda ${item.name} para cuando haga falta.` };
+  }
+  const inventory = spendOne(character.inventory, item);
+  if (!on) return { ok: true, character: { ...creature, inventory }, ally: null, item, cured, granted };
+  return { ok: true, character: { ...character, inventory }, ally: creature, item, cured, granted };
 }

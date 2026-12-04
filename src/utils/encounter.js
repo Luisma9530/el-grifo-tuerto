@@ -72,11 +72,11 @@
 
 import { resolveAttack, attackOptions } from './combat';
 import { castSpell, parseDice, spellRows, spellCures, cureWithSpell } from './spellcasting';
-import { drinkPotion, healingDice } from './items';
+import { drinkPotion, healingDice, curingEffect, applyCuringItem } from './items';
 import { setHands, describeHands, fleeDC, setLimbStatus, normalizeEquipment, limbWithArticle, limbStatusLabel, LIMB_IDS, speedInMetres } from './equipment';
 import { skillModifier } from './characterBuilder';
 import {
-  attackModifiers, checkModifiers, rollD20, rollSave, describeMode, createCondition, addCondition, removeConditions,
+  attackModifiers, checkModifiers, rollD20, rollSave, poisonExtra, describeMode, createCondition, addCondition, removeConditions,
   tickDurations, conditionsOf, hasCondition, isIncapacitated, speedZeroReason, activeIds, conditionName, describeDuration,
   abilityName, speedWithConditions
 } from './conditions';
@@ -945,7 +945,7 @@ function applySpecs(encounter, heroes, targetUid, specs, { sourceUid = null, act
     let target = creatureOf(next, hs, targetUid);
     if (!target || (!targetIsHero && target.status !== 'active')) break;
     if (spec.save) {
-      const save = rollSave(target, spec.save.ability, saveBonusOf(hs, target, targetUid, spec.save.ability), spec.save.dc, rollDie);
+      const save = rollSave(target, spec.save.ability, saveBonusOf(hs, target, targetUid, spec.save.ability), spec.save.dc, rollDie, poisonExtra({ conditions: [spec.id] }));
       next = pushLog(next, save.success ? 'miss' : 'condition',
         `${target.name}: salvación de ${abilityName(spec.save.ability)} ${save.text} → ${save.success ? `evita quedar ${lower(spec.id)}` : 'falla'}.`);
       if (save.success) continue;
@@ -1024,7 +1024,7 @@ function conditionsAfterDamage(encounter, heroes, uid, rollDie) {
   }
   for (const c of conditionsOf(creature).filter(x => x.saveOnDamage && x.duration?.type === 'save')) {
     creature = creatureOf(next, hs, uid);
-    const extra = c.saveOnDamage === 'advantage' ? { advantage: ['por el daño'] } : {};
+    const extra = poisonExtra({ conditions: [c.id] }, c.saveOnDamage === 'advantage' ? { advantage: ['por el daño'] } : {});
     const save = rollSave(creature, c.duration.ability, saveBonusOf(hs, creature, uid, c.duration.ability), c.duration.dc, rollDie, extra);
     if (!save.success) {
       next = pushLog(next, 'info', `${creature.name} repite la salvación al recibir daño: ${abilityName(c.duration.ability)} ${save.text} → sigue ${lower(c.id)}.`);
@@ -1108,7 +1108,7 @@ function endOfTurnSaves(encounter, heroes, uid, rollDie) {
     const creature = creatureOf(next, hs, uid);
     if (!conditionsOf(creature).some(x => x.key === c.key)) continue;
     const d = c.duration;
-    const save = rollSave(creature, d.ability, saveBonusOf(hs, creature, uid, d.ability), d.dc, rollDie);
+    const save = rollSave(creature, d.ability, saveBonusOf(hs, creature, uid, d.ability), d.dc, rollDie, poisonExtra({ conditions: [c.id] }));
     const rounds = (d.rounds || 0) + 1;
     const fails = (d.fails || 0) + (save.success ? 0 : 1);
     const successes = (d.successes || 0) + (save.success ? 1 : 0);
@@ -1419,7 +1419,7 @@ export function playerAction(encounter, party, action, rollDie) {
   if (lostTurnReason(me())) return endHeroTurn({ ...next, actionUsed: true }, hs, uid, rollDie, animations, party);
 
   // The turn stays open while there is still something to do: the action, a potion to use, movement left
-  const canDrink = !next.bonusUsed && (me().inventory || []).some(item => healingDice(item));
+  const canDrink = !next.bonusUsed && (me().inventory || []).some(item => healingDice(item) || curingEffect(item));
   const canMove = Boolean(turnMovement(next)?.left) && !speedZeroReason(me());
   if (!next.actionUsed || canDrink || canMove) return done(next, hs, animations);
   return endHeroTurn(next, hs, uid, rollDie, animations, party);
@@ -1577,6 +1577,22 @@ function resolveHeroAction(encounter, heroes, uid, action, rollDie) {
       }
     }
     if (token && applied.length) next = setConcentration(next, uid, { spellId: spell.id, name: spell.name, token });
+  } else if (action.type === 'potion' && !healingDice((me().inventory || []).find(i => i.id === action.itemId)) && curingEffect((me().inventory || []).find(i => i.id === action.itemId))) {
+    // Antidote, Antitoxin...: a Bonus Action like a potion, on themselves or an ally next to them
+    const toAlly = ally && heroUid(ally) !== uid;
+    if (toAlly && next.map && distance(positionOf(next.map, uid), positionOf(next.map, heroUid(ally))) > 1) {
+      return { ok: false, error: `Para darle eso a ${ally.name} tienes que estar a su lado: acércate primero.` };
+    }
+    const used = applyCuringItem(me(), action.itemId, toAlly ? { on: heroOf(hs, heroUid(ally)) } : {});
+    if (!used.ok) return used;
+    putMe(used.character);
+    if (toAlly) ({ encounter: next, heroes: hs } = putCreature(next, hs, heroUid(ally), used.ally));
+    const who = toAlly ? ally.name : me().name;
+    const what = [used.cured.length ? `se libra de: ${used.cured.join(', ')}` : '', used.granted ? `tiene ventaja en las salvaciones contra el veneno hasta un descanso corto` : '']
+      .filter(Boolean).join(' y ');
+    next = pushLog({ ...next, bonusUsed: true }, used.cured.length ? 'conditionEnd' : 'info',
+      `${me().name} ${toAlly ? `da ${used.item.name} a ${ally.name}` : `usa ${used.item.name}`} como acción adicional: ${who} ${what}.${next.actionUsed ? '' : ` ${me().name} aún puede hacer su acción.`}`,
+      used.cured.length ? { change: 'end' } : {});
   } else if (action.type === 'potion') {
     if (ally && heroUid(ally) !== uid) {
       // Given to an ally (2024: a potion can be administered as a Bonus Action), who must be within reach
@@ -1715,7 +1731,8 @@ function resolveArea(encounter, heroes, o) {
     const save = immune
       ? { success: true, text: `es inmune (${kind})` }
       : rollSave(creature, o.save, saveBonusOf(hs, creature, uid, o.save) + coverBonus(cover), o.dc, dice,
-        o.saveAdvantage && !isHero ? { advantage: [hs.length > 1 ? 'está luchando contra vosotros' : 'está luchando contra ti'] } : {});
+        poisonExtra({ conditions: o.onFail || [], damageTypes: [o.damage?.type] },
+          o.saveAdvantage && !isHero ? { advantage: [hs.length > 1 ? 'está luchando contra vosotros' : 'está luchando contra ti'] } : {}));
     const full = o.damage ? o.damage.total : 0;
     const raw = save.success ? (o.half ? Math.floor(full / 2) : 0) : full;
     const amount = isHero ? afterResistance(creature, raw) : raw;
@@ -2032,7 +2049,8 @@ export const injuriesIn = (entries = []) => entries
 function enemySaveAction(encounter, enemy, saveAction, heroes, uid, rollDie, position = null) {
   const character = heroOf(heroes, uid);
   const cover = saveAction.save === 'des' ? position?.cover || null : null;
-  const save = rollSave(character, saveAction.save, playerSaveBonus(character, saveAction.save) + coverBonus(cover), saveAction.dc, rollDie);
+  const save = rollSave(character, saveAction.save, playerSaveBonus(character, saveAction.save) + coverBonus(cover), saveAction.dc, rollDie,
+    poisonExtra({ conditions: saveAction.onFail || [], damageTypes: [saveAction.type, saveAction.extraType] }));
   const saved = save.success;
   const damage = saveAction.damage ? rollNotation(saveAction.damage, rollDie) : null;
   const amount = damage ? afterResistance(character, saved ? (saveAction.half ? Math.floor(damage.total / 2) : 0) : damage.total) : 0;
@@ -2166,7 +2184,8 @@ function enemySpell(encounter, enemy, spell, dc, heroes, targetUids, rollDie, ai
   next = pushLog(next, 'enemySpell', `${enemy.name} lanza ${spell.name} sobre ${targets.map(h => h.name).join(', ')}: salvación de ${abilityName(spell.save)} CD ${dc}${damage ? ` contra ${damage.total} de daño ${spell.type}` : ''}.`, { uid: enemy.uid });
   for (const hero of targets) {
     const uid = heroUid(hero);
-    const save = rollSave(heroOf(hs, uid), spell.save, playerSaveBonus(heroOf(hs, uid), spell.save), dc, rollDie);
+    const save = rollSave(heroOf(hs, uid), spell.save, playerSaveBonus(heroOf(hs, uid), spell.save), dc, rollDie,
+      poisonExtra({ conditions: spell.onFail || [], damageTypes: [spell.type] }));
     const amount = damage ? afterResistance(hero, save.success ? (spell.half ? Math.floor(damage.total / 2) : 0) : damage.total) : 0;
     next = pushLog(next, save.success ? 'enemyMiss' : 'enemyHit',
       `${hero.name}: ${save.text} → ${save.success ? 'la supera' : 'falla'}${damage ? ` (${amount} de daño)` : ''}.`, { playerDamage: amount, target: uid });

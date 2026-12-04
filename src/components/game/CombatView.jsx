@@ -11,7 +11,7 @@ import { speedZeroReason, conditionName } from '../../utils/conditions';
 import ConditionBadges from './ConditionBadges';
 import { normalizeEquipment, fleeDC } from '../../utils/equipment';
 import EquipmentPanel from './EquipmentPanel';
-import { healingDice } from '../../utils/items';
+import { healingDice, curingEffect, describeCuringEffect } from '../../utils/items';
 
 const LOG_COLORS = {
   info: 'text-stone-400', hit: 'text-emerald-300', crit: 'text-emerald-200 font-semibold', miss: 'text-stone-400',
@@ -234,7 +234,8 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
   const suggested = (kind, id) => Boolean(opening) && (kind === 'attack'
     ? suggest.optionId === id || Boolean(opening.choices?.options?.includes(id))
     : suggest.spellId === id || Boolean(opening.choices?.spells?.includes(id)));
-  const potions = (character.inventory || []).filter(i => healingDice(i));
+  // Potions, and items that cure or protect (Antidote, Antitoxin): all of them a Bonus Action
+  const potions = (character.inventory || []).filter(i => healingDice(i) || curingEffect(i));
   const act = action => onAction({ ...action, targetUid });
   // Potions and healing spells: on themselves, or on an ally
   const ally = group ? heroes.find(h => h.id === allyUid && h.id !== character.id) : null;
@@ -523,8 +524,8 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
                   {potions.length > 0 && (
                     <p className="sm:col-span-2 text-[10px] text-sky-300/80">
                       {bonusUsed
-                        ? 'Ya has usado tu acción adicional este turno: podrás beber otra poción en tu siguiente turno.'
-                        : 'Beber una poción es una acción adicional: no gasta tu acción y puedes beberla antes o después de ella (una por turno).'}
+                        ? 'Ya has usado tu acción adicional este turno: podrás usar otra poción o remedio en tu siguiente turno.'
+                        : 'Beber una poción o un remedio (antídoto, antitoxina) es una acción adicional: no gasta tu acción y puedes usarlo antes o después de ella (uno por turno).'}
                     </p>
                   )}
                   {potions.map(item => (
@@ -532,7 +533,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
                       title={bonusUsed ? 'Ya has usado tu acción adicional este turno' : 'Acción adicional: no gasta tu acción'}
                       className="text-left p-2 rounded-lg bg-[#121a1a] border border-stone-800 hover:border-sky-600/60 disabled:opacity-40 flex items-center gap-2">
                       <FlaskConical className="w-4 h-4 text-sky-300" />
-                      <span className="text-xs text-stone-100">{ally ? `Dar ${item.name} a ${ally.name}` : item.name}{item.uses !== undefined ? ` (${item.uses})` : ''} <span className="text-stone-500">· {healingDice(item)} PG · acción adicional</span></span>
+                      <span className="text-xs text-stone-100">{ally ? `Dar ${item.name} a ${ally.name}` : item.name}{item.uses !== undefined ? ` (${item.uses})` : ''} <span className="text-stone-500">· {healingDice(item) ? `${healingDice(item)} PG` : describeCuringEffect(item)} · acción adicional</span></span>
                     </button>
                   ))}
                   {hasMap && (

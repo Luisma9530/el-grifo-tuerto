@@ -10,7 +10,7 @@ import AttacksSummary from './AttacksSummary';
 import ConditionBadges from './ConditionBadges';
 import { SpellsTab, EquipmentPanel } from './lazyParts';
 import { normalizeEquipment, HANDS, isWorn } from '../../utils/equipment';
-import { formatCoins, healingDice, inventoryWeight, formatKg } from '../../utils/items';
+import { formatCoins, healingDice, inventoryWeight, formatKg, curingEffect, describeCuringEffect } from '../../utils/items';
 
 import { xpProgress, canLevelUp, canAdvance } from '../../utils/leveling';
 import { outOfCombatBlock } from '../../utils/combatLock';
@@ -514,11 +514,11 @@ export default function PartyPanel({
                   </span>
                 )}
 
-                {item.type === 'consumable' && (
+                {(item.type === 'consumable' || curingEffect(item)) && (
                   <button
                     onClick={() => handleUseItem(item)}
                     disabled={busy || Boolean(lockOf('item'))}
-                    title={lockOf('item') || (healingDice(item) ? `Recupera ${healingDice(item)} PG` : 'Usar')}
+                    title={lockOf('item') || (healingDice(item) ? `Recupera ${healingDice(item)} PG` : curingEffect(item) ? `Usar: ${describeCuringEffect(item)}` : 'Usar')}
                     className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-stone-950 text-xs font-bold shrink-0 transition-colors shadow-sm"
                   >
                     {healingDice(item) ? 'Beber' : 'Usar'}
