@@ -5,6 +5,9 @@ import { isPlausibleGeminiKey, MAX_LENT_PER_PLAYER } from '../../online/keyLendi
 
 const QUOTA_NOTE = 'Cada clave suma cuota solo si es de una cuenta de Google distinta: varias claves de la misma cuenta comparten el mismo límite.';
 
+// The host has the key in memory to use it: lending it is trusting the host
+export const TRUST_NOTE = 'Presta tu clave solo a alguien de confianza: el anfitrión la tiene en su navegador mientras dure la sesión y podría verla o gastar su cuota.';
+
 const keysWord = n => (n === 1 ? 'su clave' : `${n} claves`);
 
 /**
@@ -145,6 +148,7 @@ export default function KeyLendingPanel({
                   aria-label="Clave de Gemini que prestas" spellCheck={false}
                   className="w-full bg-[#1a1523] border border-stone-700 focus:border-amber-500 rounded px-2 py-1 font-mono text-[11px] text-stone-100 focus:outline-none" />
               )}
+              <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-800/50 rounded px-2 py-1" role="note">⚠️ {TRUST_NOTE}</p>
               <button type="submit" disabled={!lending.ready || lending.sending || (!available.length && !typed.trim())}
                 className="w-full py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-stone-950 text-[11px] font-bold">
                 {lending.sending ? 'Prestando…'

@@ -3,7 +3,7 @@ import {
   canonicalJson, campaignHash, campaignSummary, toCloudRow, resolveSync,
   readCloudLinks, getCloudLink, setCloudLink, removeCloudLink, clearCloudLinks,
   uploadCampaign, listCloudCampaigns, fetchCloudCampaign, deleteCloudCampaign,
-  CLOUD_TABLE, MAX_CLOUD_BYTES
+  CLOUD_TABLE, MAX_CLOUD_BYTES, CLOUD_LIMIT, CLOUD_LIMIT_MESSAGE, isCloudLimitError
 } from './cloudSaves';
 
 const campaign = (extra = {}) => ({
@@ -163,5 +163,20 @@ describe('talking to Supabase', () => {
 
     const changed = fakeClient({ data: [], error: null });
     expect((await uploadCampaign(changed, campaign(), { expectedHash: 'old', keys: [] })).conflict).toBe(true);
+  });
+
+  it('explains the per-account limit when the database refuses a new campaign', async () => {
+    const full = fakeClient({ data: null, error: { code: 'P0001', message: 'cloud_campaigns_limit: como mucho 20 partidas por cuenta', hint: 'Borra alguna partida de la nube para subir más.' } });
+    const error = await uploadCampaign(full, campaign(), { userId: 'u1', keys: [] }).catch(e => e);
+    expect(error.message).toBe(CLOUD_LIMIT_MESSAGE);
+    expect(error.code).toBe('cloud_limit');
+    expect(CLOUD_LIMIT_MESSAGE).toMatch(/Borra alguna partida de la nube para subir más/);
+    expect(CLOUD_LIMIT).toBe(20);
+  });
+
+  it('tells the limit apart from other errors', () => {
+    expect(isCloudLimitError({ message: 'cloud_campaigns_limit: como mucho 20 partidas por cuenta' })).toBe(true);
+    expect(isCloudLimitError({ message: 'new row violates row-level security policy' })).toBe(false);
+    expect(isCloudLimitError(null)).toBe(false);
   });
 });
