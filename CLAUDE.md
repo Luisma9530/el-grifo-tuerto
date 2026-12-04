@@ -138,7 +138,9 @@ Los números de línea son orientativos: confírmalos con grep.
   acción del bloque o Ataque múltiple, Correr, Retirada, terminar); devolverla en su turno sin haber hecho nada la deja actuar
   a la IA, si ya actuó termina el turno. Las que lleva el DM no hacen chequeos de moral. A mitad de combate: refuerzos (con su
   iniciativa; el turno en curso se conserva), quitar una criatura (sin PX), retocar sus PG, recolocarla y terminar el combate
-  (victoria: el resto se retira y cuenta su PX; o el grupo se retira). Trampas ocultas: las pisan héroes y criaturas (la IA no
+  (victoria: el resto se retira y cuenta su PX; el grupo se retira; o tregua, `status: 'truce'`: nadie gana, sin PX ni botín, las
+  criaturas que quedan se marchan vivas y los héroes siguen como estén, los caídos con 1 PG). Si cae todo el grupo, el rescate es el
+  de siempre pero su texto no nombra a Duncan: el neutro o el que escriba el DM (`dmTable.rescueText`, `describeDmRescue`). Trampas ocultas: las pisan héroes y criaturas (la IA no
   las evita; las del DM, donde él las mueva), se paran en la casilla y queda a la vista ya saltada; un apresado se libera con
   su acción («Liberarse» para las del DM). Trampas y eventos (catálogo editable o personalizados guardados en la campaña)
   a uno o varios personajes con su salvación, en combate o fuera (fuera, solo duran los estados envenenado, cegado, asustado

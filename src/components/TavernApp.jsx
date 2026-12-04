@@ -86,7 +86,7 @@ import { sheetIntents, labelFor, ABILITY_NAMES } from '../online/actions';
 import { CombatView, LevelUpModal, ShopModal, HostRoomDrawer, DmTableDrawer, DmCombatView, DmFightSetup, DmPrepModal, preloadGameParts } from './game/lazyParts';
 import DmRequests from './online/DmRequests';
 import {
-  normalizeDmTable, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds
+  normalizeDmTable, setDmEnabled, setDmNotes, setDmRescueText, describeDmRescue, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds
 } from '../utils/dmTable';
 import { createAsks, describeAsks, askLabel, askById, answerAsk, cancelAsk, setAskForced, secretRoll, publicAsks, addLogEntry } from '../utils/dmRolls';
 import { applyDmAdjustment } from '../utils/dmAdjust';
@@ -1062,6 +1062,7 @@ export default function TavernApp({
     const defeated = encounter.enemies.filter(e => e.status !== 'active').map(e => e.name);
     if (won) recordEvent(`${group ? 'El grupo vence' : 'Vence'} en combate a ${defeated.slice(0, 3).join(', ')}${defeated.length > 3 ? '…' : ''}`);
     if (encounter.status === 'fled') recordEvent(`${group ? 'El grupo huye' : 'Huye'} de un combate`);
+    if (encounter.status === 'truce') recordEvent(`${group ? 'El grupo pacta' : 'Pacta'} una tregua en combate`);
 
     const result = finishFight(fightParty, encounter, { loot: won ? loot : null, receiverId: receiver.id });
     let next = result.party;
@@ -1096,9 +1097,15 @@ export default function TavernApp({
     let rescueLine = '';
     if (result.rescue) {
       const who = group ? 'todo el grupo' : heroes[0]?.name || character.name;
-      recordEvent(`${group ? 'El grupo cayó' : `${heroes[0]?.name || character.name} cayó`} en combate y Duncan ${group ? 'los' : 'lo'} curó`);
       const rescuePlace = wakeInTavern(fighterId);
-      rescueLine = `💀 Cae ${who}. Maese Duncan ${group ? 'los arrastra' : 'lo arrastra'} junto a la chimenea${rescuePlace ? ` de ${rescuePlace}` : ''} y ${group ? 'los remienda' : 'lo remienda'}: ${group ? 'despiertan' : 'despierta'} con la mitad de sus PG${result.rescue.goldLost > 0 ? ` y ${formatCoins(result.rescue.goldLost)} menos en la bolsa por los cuidados` : ''}.`;
+      // With a human DM the rescue never names Duncan: the DM's text or a neutral one (dmTable.js)
+      if (dmTableRef.current.enabled) {
+        recordEvent(`${group ? 'El grupo cayó' : `${heroes[0]?.name || character.name} cayó`} en combate y alguien acudió en su ayuda`);
+        rescueLine = describeDmRescue(dmTableRef.current, { who, group, place: rescuePlace, goldLost: result.rescue.goldLost > 0 ? formatCoins(result.rescue.goldLost) : '' });
+      } else {
+        recordEvent(`${group ? 'El grupo cayó' : `${heroes[0]?.name || character.name} cayó`} en combate y Duncan ${group ? 'los' : 'lo'} curó`);
+        rescueLine = `💀 Cae ${who}. Maese Duncan ${group ? 'los arrastra' : 'lo arrastra'} junto a la chimenea${rescuePlace ? ` de ${rescuePlace}` : ''} y ${group ? 'los remienda' : 'lo remienda'}: ${group ? 'despiertan' : 'despierta'} con la mitad de sus PG${result.rescue.goldLost > 0 ? ` y ${formatCoins(result.rescue.goldLost)} menos en la bolsa por los cuidados` : ''}.`;
+      }
       pushSystemMessage(rescueLine);
     }
     // The acting member followed the turns of the fight: back to whoever was acting before it
@@ -1977,6 +1984,7 @@ export default function TavernApp({
   };
   // Stable for the notes panel, which saves a moment after the DM stops typing
   const saveDmNotes = useRef(text => setDmTable(t => setDmNotes(t, text))).current;
+  const saveDmRescueText = useRef(text => setDmTable(t => setDmRescueText(t, text))).current;
   const answerRequest = (requestId, accepted) => {
     let taken = null;
     online.update(r => {
@@ -2533,6 +2541,7 @@ export default function TavernApp({
             table={dmTable}
             onWhisper={whisper}
             onNotes={saveDmNotes}
+            onRescueText={saveDmRescueText}
             onAnswer={answerRequest}
             heroes={heroes}
             dmTools={{ askRolls, rollAsk: rollDmAsk, forceAsk: forceDmAsk, dropAsk: dropDmAsk, rollSecret, adjust: adjustParty }}

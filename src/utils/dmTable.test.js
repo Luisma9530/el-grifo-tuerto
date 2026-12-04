@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   normalizeDmTable, isHumanDm, setDmEnabled, setDmNotes, addWhisper, whispersFor, narrationMessage, rollOpenCheck, describeOpenCheck, dmMapView, undiscoveredIds, dmCampaignStart,
-  MAX_DM_NOTES, MAX_WHISPER
+  MAX_DM_NOTES, MAX_WHISPER, MAX_RESCUE_TEXT, DM_RESCUE_DEFAULT, setDmRescueText, describeDmRescue
 } from './dmTable';
 import { migrateCampaign, createNewCampaign, getCampaignById } from './campaignStorage';
 import { normalizeParty, activeSheet } from './party';
@@ -14,7 +14,7 @@ const dice = (...values) => {
 
 describe('a human DM\'s table', () => {
   it('older campaigns have none; odd data is cleaned', () => {
-    expect(normalizeDmTable(undefined)).toEqual({ enabled: false, notes: '', whispers: [], asks: [], log: [], events: [], prepared: [] });
+    expect(normalizeDmTable(undefined)).toEqual({ enabled: false, notes: '', whispers: [], asks: [], log: [], events: [], prepared: [], rescueText: '' });
     const table = normalizeDmTable({ enabled: true, notes: 'x'.repeat(MAX_DM_NOTES + 5), whispers: [null, { to: 'ana', text: '  hola ' , at: 5 }, { to: '', text: 'x' }, { to: 'bea', text: '' }] });
     expect(table.enabled).toBe(true);
     expect(table.notes).toHaveLength(MAX_DM_NOTES);
@@ -79,6 +79,30 @@ describe('a human DM\'s table', () => {
     const world = { mapNodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], knownNodeIds: ['a'] };
     expect(undiscoveredIds(world)).toEqual(['b', 'c']);
     expect(undiscoveredIds({ mapNodes: [{ id: 'a' }] })).toEqual([]);
+  });
+});
+
+describe('the rescue at a table with a human DM', () => {
+  it('uses a neutral line that never names Duncan, with who falls and where they wake up', () => {
+    const table = normalizeDmTable({ enabled: true });
+    const line = describeDmRescue(table, { who: 'todo el grupo', group: true, place: 'El Grifo Tuerto', goldLost: '20 po' });
+    expect(line).not.toMatch(/Duncan/);
+    expect(line).toBe('💀 Cae todo el grupo. Cuando todo parece perdido, alguien acude en su ayuda y todo el grupo despierta a salvo en El Grifo Tuerto. Vuelven en sí con la mitad de sus PG y 20 po menos en la bolsa por los cuidados.');
+    expect(describeDmRescue(table, { who: 'Brena' })).toBe('💀 Cae Brena. Cuando todo parece perdido, alguien acude en su ayuda y Brena despierta a salvo en un lugar seguro. Vuelve en sí con la mitad de sus PG.');
+    expect(DM_RESCUE_DEFAULT).not.toMatch(/Duncan/);
+  });
+
+  it('the DM may write their own (saved with the campaign); empty goes back to the neutral one', () => {
+    const own = setDmRescueText({ enabled: true }, '  Los monjes de {lugar} recogen a {quien} y a {quien} le duele todo.  ');
+    expect(own.rescueText).toBe('Los monjes de {lugar} recogen a {quien} y a {quien} le duele todo.');
+    expect(describeDmRescue(own, { who: 'Brena', place: 'Villabruma', goldLost: '3 po' }))
+      .toBe('💀 Cae Brena. Los monjes de Villabruma recogen a Brena y a Brena le duele todo. Vuelve en sí con la mitad de sus PG y 3 po menos en la bolsa por los cuidados.');
+    expect(setDmRescueText(own, 'x'.repeat(MAX_RESCUE_TEXT + 9)).rescueText).toHaveLength(MAX_RESCUE_TEXT);
+    const back = setDmRescueText(own, '   ');
+    expect(back.rescueText).toBe('');
+    expect(describeDmRescue(back, { who: 'Brena' })).toContain('alguien acude en su ayuda');
+    const saved = migrateCampaign({ id: 'c', party: createParty([{ id: 'brena', name: 'Brena', hp: 10, maxHp: 10 }]), dmTable: own });
+    expect(saved.dmTable.rescueText).toBe(own.rescueText);
   });
 });
 

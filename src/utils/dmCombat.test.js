@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   createEncounter, playerAction, isPlayerTurn, currentHeroUid, dmTurnUid, dmEnemyChoices, dmEnemyAction, setDmControl,
-  addReinforcements, removeEnemy, adjustEnemyHp, endFightByDm, placeTrap, trapOnHeroes, runEnemyTurns
+  addReinforcements, removeEnemy, adjustEnemyHp, endFightByDm, placeTrap, trapOnHeroes, runEnemyTurns, describeEncounterResult
 } from './encounter';
 import {
   draftFight, unplacedEnemies, placeInDraft, autoPlace, startDraft, toggleDraftControl, springTrapOutside, moveEnemyByDm
@@ -233,6 +233,24 @@ describe('the DM changes the fight', () => {
     const away = endFightByDm(enc, 'fled');
     expect(away.encounter.status).toBe('fled');
     expect(away.encounter.xp).toBe(0);
+  });
+
+  it('a truce: nobody wins, no XP, the creatures still standing stay alive and leave in peace', () => {
+    const hero = fighter('Brega', 'a', { hp: 7 });
+    const enc = onBoard([{ monster: m('goblinWarrior'), count: 2 }], [hero], { a: [5, 10], 'goblinWarrior-1': [3, 1], 'goblinWarrior-2': [6, 1] }, { turn: 'a' });
+    const hurt = adjustEnemyHp(enc, [hero], 'goblinWarrior-1', -50, dice(10));
+    const truce = endFightByDm(hurt.encounter, 'truce');
+    expect(truce.ok).toBe(true);
+    expect(truce.encounter.status).toBe('truce');
+    expect(truce.encounter.xp).toBe(0);
+    expect(truce.encounter.enemies.find(e => e.uid === 'goblinWarrior-2')).toMatchObject({ status: 'active', hp: 10 });
+    expect(texts(truce.encounter)).toContain('tregua');
+    expect(texts(truce.encounter)).toContain('se marcha en paz');
+    const line = describeEncounterResult(truce.encounter, [hero]);
+    expect(line).toContain('El combate acaba en tregua: nadie gana.');
+    expect(line).toContain('Se marchan en paz: ');
+    expect(line).not.toMatch(/PX|gana el combate/);
+    expect(endFightByDm(truce.encounter, 'truce').ok).toBe(false);
   });
 });
 

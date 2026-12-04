@@ -228,6 +228,7 @@ export default function DmCombatView({ encounter, heroes, world, ops, events = [
           <span className="text-amber-100">¿Cómo acaba?</span>
           <button type="button" onClick={() => { run(ops.end('victory')); setEnding(false); }} className={`${button} bg-emerald-700 border-emerald-500 text-white`}>Victoria: el resto se retira</button>
           <button type="button" onClick={() => { run(ops.end('fled')); setEnding(false); }} className={`${button} border-stone-600 text-stone-200`}><Footprints className="w-3 h-3 inline mr-0.5" />El grupo se retira</button>
+          <button type="button" onClick={() => { run(ops.end('truce')); setEnding(false); }} className={`${button} border-sky-700 text-sky-200`} title="Nadie gana: sin PX ni botín; las criaturas que quedan se marchan y los héroes siguen como están">🕊️ Tregua</button>
         </div>
       )}
       {error && <p className="text-red-300" role="alert">{error}</p>}

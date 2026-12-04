@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Drama, Send, NotebookPen, Lock, Dices, SlidersHorizontal, ScrollText, Zap, Sparkles, ClipboardList } from 'lucide-react';
+import { X, Drama, Send, NotebookPen, Lock, Dices, SlidersHorizontal, ScrollText, Zap, Sparkles, ClipboardList, LifeBuoy } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { playerList } from '../../online/room';
-import { MAX_WHISPER, MAX_DM_NOTES } from '../../utils/dmTable';
+import { MAX_WHISPER, MAX_DM_NOTES, MAX_RESCUE_TEXT, DM_RESCUE_DEFAULT } from '../../utils/dmTable';
 import DmRequests from './DmRequests';
 import DmRollsPanel from './DmRollsPanel';
 import DmAdjustPanel from './DmAdjustPanel';
@@ -19,6 +19,7 @@ const NOTES_SAVE_MS = 800;
  * room: the online room (null while it is closed: notes, rolls and changes still work)
  * table: { notes, whispers, asks, log }; heroes: the party's sheets (with the purse in `gold`)
  * onWhisper(playerId, text) → { ok, error? }; onNotes(text); onAnswer(requestId, accepted)
+ * onRescueText(text): the DM's own line when the whole party falls ('' = the neutral one)
  * dmTools: { askRolls, rollAsk, forceAsk, dropAsk, rollSecret, adjust } (see TavernApp)
  * trapTools: { spring, saveEvent, removeEvent } (DmTrapsPanel); fightHeroes: the heroes of an open fight, or null
  * assistant: Duncan as the DM's helper { hasKeys, ask, publish, openKeys } (DmAssistantPanel; phase 4)
@@ -26,7 +27,7 @@ const NOTES_SAVE_MS = 800;
  */
 export default function DmTableDrawer({
   isOpen, onClose, room, table, onWhisper, onNotes, onAnswer, heroes = [], dmTools, trapTools = null, fightHeroes = null,
-  assistant = null, onOpenPrep = null
+  assistant = null, onOpenPrep = null, onRescueText = null
 }) {
   useEscapeKey(isOpen, onClose);
   const players = room ? playerList(room).filter(p => !p.isHost) : [];
@@ -53,6 +54,18 @@ export default function DmTableDrawer({
     // Only when the panel goes away
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The rescue line, saved like the notes (a moment after the DM stops typing)
+  const [rescue, setRescue] = useState(table.rescueText || '');
+  const savedRescueRef = useRef(rescue);
+  useEffect(() => {
+    if (!onRescueText || rescue === savedRescueRef.current) return undefined;
+    const timer = setTimeout(() => {
+      savedRescueRef.current = rescue;
+      onRescueText(rescue);
+    }, NOTES_SAVE_MS);
+    return () => clearTimeout(timer);
+  }, [rescue, onRescueText]);
 
   if (!isOpen) return null;
   const sent = table.whispers.filter(w => !target || w.to === target).slice(-20).reverse();
@@ -167,6 +180,22 @@ export default function DmTableDrawer({
                   <li key={e.id} className="px-2 py-1 rounded bg-black/30 border border-stone-800 text-stone-300">{e.text}</li>
                 ))}
               </ul>
+            </section>
+          )}
+
+          {/* What the players read when the whole party falls in a fight (never names Duncan) */}
+          {onRescueText && (
+            <section>
+              <h4 className="font-cinzel font-bold text-amber-200 mb-1.5 flex items-center gap-1.5"><LifeBuoy className="w-3.5 h-3.5" /> Si cae todo el grupo</h4>
+              <p className="text-stone-400 mb-1">Se despiertan en la taberna con la mitad de sus PG y la mitad de la bolsa. Escribe cómo lo cuentas: <code>{'{quien}'}</code> es quien cae y <code>{'{lugar}'}</code>, dónde despierta. El juego añade los PG y el oro.</p>
+              <textarea value={rescue} onChange={e => setRescue(e.target.value)}
+                onBlur={() => { if (rescue !== savedRescueRef.current) { savedRescueRef.current = rescue; onRescueText(rescue); } }}
+                maxLength={MAX_RESCUE_TEXT} rows={3} aria-label="Texto del rescate"
+                placeholder={DM_RESCUE_DEFAULT}
+                className="w-full bg-[#1a1523] border border-stone-700 focus:border-violet-500 rounded-lg px-2 py-1.5 text-xs text-stone-100 focus:outline-none resize-y" />
+              {rescue.trim() && (
+                <button type="button" onClick={() => setRescue('')} className="mt-1 px-2 py-1 rounded border border-stone-700 text-stone-300 hover:bg-stone-800">Volver al texto neutro</button>
+              )}
             </section>
           )}
 

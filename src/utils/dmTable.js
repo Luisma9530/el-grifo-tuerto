@@ -14,8 +14,14 @@
 //     asks: [...],                // rolls the DM asked for, waiting for their players (see dmRolls.js)
 //     log: [...],                 // the DM's private log: secret rolls and hand-made changes (dmRolls.js, dmAdjust.js)
 //     events: [...],              // the DM's own traps and events, for the search (traps.js; phase 3)
-//     prepared: [...]             // fights prepared before the session (dmPrep.js; phase 4)
+//     prepared: [...],            // fights prepared before the session (dmPrep.js; phase 4)
+//     rescueText: ''              // the DM's own words when the whole party falls in a fight ('' = DM_RESCUE_DEFAULT)
 //   }
+//
+// When everybody falls in a fight the rescue works as with Duncan (half HP, half of
+// the purse, waking up in the tavern), but its line never names him: it is the DM's
+// text (or the neutral default) with {quien} and {lugar} filled in, and the game adds
+// what was applied (describeDmRescue).
 //
 // The players get the pending asks without the outcome the DM may have decided
 // (publicAsks); the notes, the log and the whispers stay with the DM.
@@ -32,6 +38,10 @@ export const MAX_DM_NOTES = 20000;
 export const MAX_NARRATION = 4000;
 export const MAX_WHISPER = 500;
 export const MAX_WHISPERS = 200;
+export const MAX_RESCUE_TEXT = 500;
+
+/** The rescue line of a table with a human DM unless the DM writes their own. */
+export const DM_RESCUE_DEFAULT = 'Cuando todo parece perdido, alguien acude en su ayuda y {quien} despierta a salvo en {lugar}.';
 
 // eslint-disable-next-line no-control-regex -- control characters (but new lines) are what it removes
 const clean = (text, max) => (typeof text === 'string' ? text.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
@@ -53,7 +63,8 @@ export function normalizeDmTable(raw) {
     asks: normalizeAsks(table.asks),
     log: normalizeLog(table.log),
     events: normalizeEvents(table.events),
-    prepared: normalizePreparedList(table.prepared)
+    prepared: normalizePreparedList(table.prepared),
+    rescueText: clean(table.rescueText, MAX_RESCUE_TEXT)
   };
 }
 
@@ -63,6 +74,22 @@ export const isHumanDm = campaign => campaign?.dmTable?.enabled === true;
 export const setDmEnabled = (table, enabled) => ({ ...normalizeDmTable(table), enabled: Boolean(enabled) });
 
 export const setDmNotes = (table, text) => ({ ...normalizeDmTable(table), notes: String(text || '').slice(0, MAX_DM_NOTES) });
+
+/** The DM's own rescue text ('' goes back to the default). */
+export const setDmRescueText = (table, text) => ({ ...normalizeDmTable(table), rescueText: clean(text, MAX_RESCUE_TEXT) });
+
+/**
+ * The line of the rescue when the whole party falls in a fight at a table with a
+ * human DM (never names Duncan). `who`: the fallen hero's name or 'todo el grupo';
+ * `place`: where they wake up ('' = somewhere safe); `goldLost`: already formatted ('' = none).
+ */
+export function describeDmRescue(table, { who, group = false, place = '', goldLost = '' }) {
+  const story = (normalizeDmTable(table).rescueText || DM_RESCUE_DEFAULT)
+    .replace(/\{quien\}/g, who)
+    .replace(/\{lugar\}/g, place || 'un lugar seguro');
+  const applied = `${group ? 'Vuelven' : 'Vuelve'} en sí con la mitad de sus PG${goldLost ? ` y ${goldLost} menos en la bolsa por los cuidados` : ''}.`;
+  return `💀 Cae ${who}. ${story} ${applied}`;
+}
 
 let seq = 0;
 
