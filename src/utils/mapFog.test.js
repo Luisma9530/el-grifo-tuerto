@@ -7,7 +7,8 @@ import { migrateCampaign } from './campaignStorage';
 import { buildDMPrompt } from './dmPrompt';
 import { createParty, LOCAL_CONTROLLER, PARTY_COLORS, addMember, removeMember, normalizeParty, withColors } from './party';
 import { startApart, moveGroup, knows, meetCurrent } from './splitParty';
-import { memberView, knownIdsFor, shareKnowledge, newAcquaintances, initKnowledge } from './mapFog';
+import { memberView, knownIdsFor, shareKnowledge, newAcquaintances, initKnowledge, fogForPlayers } from './mapFog';
+import { buildSections } from '../online/snapshot';
 
 const node = (id, name, status = 'discovered', extra = {}) => ({ id, name, status, x: 10, y: 10, desc: `Desc ${name}`, ...extra });
 const baseWorld = () => ({
@@ -313,5 +314,42 @@ describe('discoveries are shared only between those who know each other', () => 
     const together = createParty([hero('Aria'), hero('Brom')]);
     const all = initKnowledge(world, together, []);
     expect(knownIdsFor(all, [together.members[1].id])).toEqual(['mill', 'dock', 'tavern']);
+  });
+});
+
+describe('what the players of a human DM receive of the map', () => {
+  const world = {
+    name: 'Oakhaven',
+    mapNodes: [
+      node('tavern', 'Taberna del Jabalí', 'current'),
+      node('mill', 'Viejo Molino', 'discovered', { notes: 'nota del DM' }),
+      node('ruins', 'Túmulo de Obsidiana', 'locked', { settlement: 'ruin', notes: 'El lich duerme aquí' })
+    ],
+    knownNodeIds: ['tavern', 'mill'],
+    knownBy: { a: ['tavern', 'mill'], b: ['tavern'] },
+    startZones: [{ id: 'tavern', name: 'Taberna del Jabalí' }, { id: 'ruins', name: 'Túmulo de Obsidiana' }]
+  };
+
+  it('the unknown places go without name, description or notes; the known ones as they are', () => {
+    const sent = fogForPlayers(world);
+    expect(sent.mapNodes[0]).toBe(world.mapNodes[0]);
+    expect(sent.mapNodes[1]).toBe(world.mapNodes[1]);
+    expect(sent.mapNodes[2]).toEqual({ id: 'ruins', name: '', desc: '', settlement: null, status: 'locked', x: 10, y: 10 });
+    expect(JSON.stringify(sent)).not.toMatch(/Obsidiana|lich/);
+    expect(sent.startZones).toEqual([{ id: 'tavern', name: 'Taberna del Jabalí' }]);
+    // What each member knows is still there: each player sees only theirs
+    expect(memberView(sent, ['b'], { strict: true }).knownNodeIds).toEqual(['tavern']);
+    // The map can still be drawn and explored: an unknown place next to a known one
+    expect(canTravelTo(sent, sent.mapNodes[1])).toBe(true);
+    // A world without fog: as it is
+    const open = { mapNodes: world.mapNodes };
+    expect(fogForPlayers(open)).toBe(open);
+    expect(fogForPlayers(null)).toBeNull();
+  });
+
+  it('only with a human DM the shared world is filtered', () => {
+    expect(JSON.stringify(buildSections({ world, humanDm: true }).world)).not.toMatch(/Obsidiana/);
+    expect(buildSections({ world, humanDm: true }).world.mapNodes).toHaveLength(3);
+    expect(buildSections({ world }).world).toBe(world);
   });
 });

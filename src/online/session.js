@@ -2,29 +2,40 @@
 // wrap them), so whole games between tabs can be tested.
 //
 // Messages on the channel:
-//   player → host  { t: 'hello', id, name, key }          enter (key: public signing key)
+//   player → host  { t: 'hello', id, name, key, re }      enter (key: public signing key; re: random, echoed by the welcome)
 //                  { t: 'intent', id, b, s }               b: JSON text { seq, type, ... }, s: signature of b
 //                  { t: 'sync', id }                       send me everything again
-//   host → all     { t: 'welcome', to, ok, error?, hostId }
+//   host → all     { t: 'welcome', to, ok, error?, kicked?, hostId, re }
 //                  { t: 'state', full?, s: { section: value } }   only the sections that changed
-//                  { t: 'notice', to, text }               an intent was refused (only for that player)
+//                  { t: 'notice', to, text }               an intent was refused (only for that player; '*': everyone)
 //                  { t: 'whispers', to, b, s }             a human DM's whispers, encrypted for that player (whispers.js)
+//
+// The host signs `welcome`, `state` and `notice` (hostSign.js: fields k, n, sig) and a
+// player takes only those signed by the key whose fingerprint is the room code
+// (roomCode.js): nobody else on the channel can pass for the host.
+//
+// Flood limits on the host: intents (8 every 5 s per player), hellos (per id, and
+// few new players at once), and `sync` only from connected players, one every few
+// seconds each. Expelled players (room.banned) can't come back (room.js joinPlayer).
 //
 // A player may lend their Gemini key to the host (intent 'lend'): it travels
 // encrypted for the host alone and the host keeps it only in memory (see
 // keyLending.js). The state carries a `lending` section with the host's public
 // key and who has lent one, never the keys.
 
-import { joinPlayer, setPresence, roomToSave, playerName } from './room';
+import { joinPlayer, setPresence, roomToSave, playerName, banPlayer } from './room';
 import { sanitizeIntent, applyIntent, MAX_INTENT_BYTES } from './protocol';
 import { publicOnly, sameKey, verifyText, signText, createRateLimiter, randomId } from './security';
 import { changedSections, publicRoom } from './snapshot';
 import { createLendingOffer, verifyLendingOffer, sealKey, openSealedKey, createKeyVault, isPlausibleGeminiKey, keyPrint, MAX_LENT_PER_PLAYER } from './keyLending';
 import { rememberSecret, forgetSecret } from './security';
 import { createWhisperKeys, buildWhisperMessage, readWhisperMessage } from './whispers';
+import { createHostSigner, createHostVerifier } from './hostSign';
 
 export const STATE_THROTTLE_MS = 300;
 export const HELLO_RETRY_MS = 2000;
+/** At most one `sync` (send me everything) per player in this time. */
+export const SYNC_EVERY_MS = 3000;
 
 /**
  * The host's end. It owns the room, checks what arrives and shares the state.
@@ -34,7 +45,8 @@ export const HELLO_RETRY_MS = 2000;
  * @param onCombat (characterId, action, playerId) => void: a combat action to play now
  * @param onDirect (direct, playerId) => void: equipment or level up of the player's own character
  * @param onChange (room, identities) => void: the room changed (to render and save it)
- * @param signer { publicJwk, privateJwk } the host's signing key (to offer key lending; without it, no lending)
+ * @param signer { publicJwk, privateJwk } the host's signing key: it signs everything sent to the players
+ *   (hostSign.js) and the offer to receive lent keys; the room code must be its fingerprint (roomCode.js)
  * @param onLending (lenderIds, counts) => void: who has lent keys (and how many each) changed
  * @param getWhispers (playerId) => [{ id, at, text }] | null: a human DM's whispers to that player (null: none to send)
  */
@@ -42,14 +54,19 @@ export function createHostSession({
   transport, room: initialRoom, identities: savedIdentities = {}, getGame, onCombat = () => {}, onDirect = () => {}, onChange = () => {},
   signer = null, onLending = () => {}, getWhispers = () => null,
   throttleMs = STATE_THROTTLE_MS, rateLimit = createRateLimiter({ max: 8, windowMs: 5000 }),
+  helloLimit = createRateLimiter({ max: 5, windowMs: 10_000 }),
+  newcomerLimit = createRateLimiter({ max: 8, windowMs: 10_000 }),
+  syncLimit = createRateLimiter({ max: 1, windowMs: SYNC_EVERY_MS }),
   helloGraceMs = 6000, now = () => Date.now()
 }) {
+  const hostSigner = createHostSigner(signer);
   let room = initialRoom;
   const identities = { ...savedIdentities };
   let latest = null; // last sections given by the game
   const sent = {};
   let timer = null;
   let closed = false;
+  let closing = false;
   const chains = new Map(); // one intent at a time per player, in order
   // Lent keys: only here, in memory (see keyLending.js)
   const vault = createKeyVault();
@@ -77,43 +94,57 @@ export function createHostSession({
     if (closed) return;
     try { transport.send(message); } catch (err) { console.error(err); }
   };
-  const notice = (to, text) => send({ t: 'notice', to, text: String(text).slice(0, 300) });
+  // What the players must trust goes signed, one after the other, in order
+  let outbox = Promise.resolve();
+  const sendSigned = message => {
+    outbox = outbox.then(async () => {
+      if (closed) return;
+      const signed = await hostSigner.sign(message);
+      send(signed);
+    }).catch(err => console.error(err));
+    return outbox;
+  };
+  const notice = (to, text) => sendSigned({ t: 'notice', to, text: String(text).slice(0, 300) });
   const characterIds = () => getGame().characterIds || [];
 
   const flush = () => {
     timer = null;
     if (!latest || closed) return;
     const changed = changedSections({ ...latest, room: publicRoom(room), lending: lendingSection() }, sent);
-    if (changed) send({ t: 'state', s: changed });
+    if (changed) sendSigned({ t: 'state', s: changed });
   };
   const schedule = () => {
-    if (!timer && !closed) timer = setTimeout(flush, throttleMs);
+    if (!timer && !closed && !closing) timer = setTimeout(flush, throttleMs);
   };
   const sendFull = () => {
     if (!latest) return;
     const all = { ...latest, room: publicRoom(room), lending: lendingSection() };
     Object.entries(all).forEach(([k, v]) => { sent[k] = JSON.stringify(v); });
-    send({ t: 'state', full: true, s: all });
+    sendSigned({ t: 'state', full: true, s: all });
   };
 
   const handleHello = msg => {
     const key = publicOnly(msg.key);
     if (typeof msg.id !== 'string' || msg.id.length > 40 || !key) return;
+    const re = typeof msg.re === 'string' ? msg.re.slice(0, 40) : '';
+    // (a flood of hellos: per id, and only a few players never seen before at once)
+    if (!helloLimit.allow(msg.id)) return;
     const known = identities[msg.id];
+    if (!known && !room.players[msg.id] && !newcomerLimit.allow('new')) return;
     if (known && !sameKey(known.key, key)) {
-      send({ t: 'welcome', to: msg.id, ok: false, error: 'Ese jugador ya entró desde otro navegador.' });
+      sendSigned({ t: 'welcome', to: msg.id, ok: false, error: 'Ese jugador ya entró desde otro navegador.', re });
       return;
     }
     const res = joinPlayer(room, { id: msg.id, name: msg.name });
     if (!res.ok) {
-      send({ t: 'welcome', to: msg.id, ok: false, error: res.error });
+      sendSigned({ t: 'welcome', to: msg.id, ok: false, error: res.error, re });
       return;
     }
     if (!known) identities[msg.id] = { key, seq: 0 };
     // Presence decides who is connected; a hello counts for a few seconds until it arrives
     recentHello.set(msg.id, now());
     setRoom(setPresence(res.room, presentIds(), characterIds()));
-    send({ t: 'welcome', to: msg.id, ok: true, hostId: room.hostId });
+    sendSigned({ t: 'welcome', to: msg.id, ok: true, hostId: room.hostId, re });
     sendFull();
   };
 
@@ -190,7 +221,10 @@ export function createHostSession({
   const offMessage = transport.onMessage(msg => {
     if (closed || !msg || typeof msg !== 'object') return;
     if (msg.t === 'hello') handleHello(msg);
-    else if (msg.t === 'sync' && room.players[msg.id]) sendFull();
+    else if (msg.t === 'sync' && typeof msg.id === 'string') {
+      // (unsigned: only for someone connected, and not too often)
+      if (room.players[msg.id]?.connected && msg.id !== room.hostId && syncLimit.allow(msg.id)) sendFull();
+    }
     else if (msg.t === 'intent' && typeof msg.id === 'string') {
       const prev = chains.get(msg.id) || Promise.resolve();
       const next = prev.then(() => handleIntent(msg)).catch(err => console.error(err));
@@ -206,13 +240,21 @@ export function createHostSession({
     schedule();
   });
 
-  if (signer) {
-    createLendingOffer(signer).then(made => {
-      if (closed) return;
-      lendingOffer = made;
+  createLendingOffer(signer).then(made => {
+    if (closed) return;
+    lendingOffer = made;
+    schedule();
+  }).catch(err => console.error(err));
+
+  const update = fn => {
+    const next = fn(room);
+    if (next && next !== room) {
+      setRoom(next);
+      dropAbsentLenders();
       schedule();
-    }).catch(err => console.error(err));
-  }
+    }
+    return room;
+  };
 
   return {
     get room() { return room; },
@@ -229,36 +271,43 @@ export function createHostSession({
       return apply(room.hostId, clean.intent);
     },
     /** A change to the room made by the host (assign, break a tie, remove a player...). */
-    update(fn) {
-      const next = fn(room);
-      if (next && next !== room) {
-        setRoom(next);
-        dropAbsentLenders();
-        schedule();
-      }
-      return room;
-    },
+    update,
     /** The keys lent by the players now in the room: { [playerId]: key } (memory only). */
     lentKeys: () => vault.all(),
     /** Who has lent a key (ids). */
     get lenders() { return vault.lenders(); },
     notice,
+    /** A notice for everyone in the room (signed, like every message of the host). */
+    noticeAll: text => notice('*', text),
+    /**
+     * Expel a player: told so, out of the room, and never let in again (room.banned).
+     * Their lent keys go with them.
+     */
+    expel(playerId) {
+      if (!room.players[playerId] || playerId === room.hostId) return room;
+      sendSigned({ t: 'welcome', to: playerId, ok: false, kicked: true, error: 'El anfitrión te ha sacado de la sala.' });
+      return update(r => banPlayer(r, playerId));
+    },
     /** Send a player their whispers again (a new one was written). @returns {Promise<boolean>} sent */
     sendWhispers,
     /** Wait until the intents received so far are handled (tests). */
     async settle() {
       await Promise.all([...chains.values()]);
+      await outbox;
     },
     flushNow: flush,
-    close() {
-      if (closed) return;
+    async close() {
+      if (closed || closing) return;
+      closing = true;
       flush();
-      closed = true;
       clearTimeout(timer);
-      vault.clear();
-      lendingOffer = null;
       offMessage();
       offPresence();
+      vault.clear();
+      lendingOffer = null;
+      // (what was being signed still goes out: a last notice, the last state)
+      await outbox;
+      closed = true;
       transport.close();
     }
   };
@@ -268,8 +317,9 @@ export function createHostSession({
  * A player's end. It enters the room, keeps the state the host shares and sends
  * signed intents.
  * @param identity { id, publicJwk, privateJwk } (security.js createIdentity)
- * @param code the room code (lent keys are bound to it)
- * @param hostPrint fingerprint of the host's signing key from the link (`&h=`), if any
+ * @param code the room code: the fingerprint of the host's signing key (roomCode.js); only
+ *   messages signed by that key are taken (hostSign.js), and lent keys are bound to it
+ * @param hostPrint fingerprint of the host's signing key from the link (`&h=`), if any (checked too)
  * @param onChange (state) => void with
  *   { status: 'joining' | 'joined' | 'rejected', error, hostId, hostOnline, view, notices,
  *     whispers: [{ id, at, text }] | null   (a human DM's, opened here; null until the host sends them)
@@ -281,10 +331,14 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
   let closed = false;
   let gotFull = false;
   let present = [];
-  // Lending (keyLending.js): the host's signing key trusted, its verified ECDH key,
-  // and the keys this player chose to lend, each in a slot (only in memory, to lend
-  // them again if the host reloads)
-  let pinned = null;
+  // The host: only messages signed by the key of the room code (hostSign.js)
+  const verifier = createHostVerifier({ code, hostPrint });
+  let inbox = Promise.resolve();
+  let lastN = 0; // the host's counter: older messages are replays
+  let nonce = randomId('n'); // answered by the welcome (a new one each time the host comes back)
+  let answered = false; // one welcome per nonce: the same one sent again is a replay
+  // Lending (keyLending.js): the host's verified ECDH key, and the keys this player
+  // chose to lend, each in a slot (only in memory, to lend them again if the host reloads)
   let hostKey = null;
   let lent = []; // [{ slot, label, key }]
   let slotCount = 0;
@@ -295,7 +349,6 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
     const confirmed = confirmedSlots(view);
     return { ...state.lending, mine: mineFrom(confirmed), lent: confirmed.length, ...patch };
   };
-  let checking = Promise.resolve();
   // This player's key for a human DM's whispers (memory only, see whispers.js)
   const whisperKeys = createWhisperKeys().catch(err => {
     console.error(err);
@@ -315,7 +368,7 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
       try { transport.send(message); } catch (err) { console.error(err); }
     }
   };
-  const hello = () => send({ t: 'hello', id: identity.id, name, key: identity.publicJwk });
+  const hello = () => send({ t: 'hello', id: identity.id, name, key: identity.publicJwk, re: nonce });
   const retry = setInterval(() => {
     if (state.status === 'joining') hello();
   }, helloRetryMs);
@@ -324,28 +377,51 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
     if (status === 'error' && state.status === 'joining') set({ error: 'No se pudo conectar con el servidor de salas. Reintentando…' });
   });
 
-  const offMessage = transport.onMessage(msg => {
-    if (closed || !msg || typeof msg !== 'object') return;
-    // Only the host speaks to the players (a hostId learnt from the welcome)
+  // A message of the host, once its signature is checked (in the order they came)
+  const fromHost = async msg => {
+    if (closed || !(await verifier.check(msg)) || closed) return;
     if (msg.t === 'welcome' && msg.to === identity.id) {
-      if (msg.ok) set({ status: 'joined', error: null, hostId: msg.hostId, hostOnline: true });
-      else if (state.status !== 'joined') set({ status: 'rejected', error: msg.error || 'No se pudo entrar en la sala.' });
+      // Expelled: whatever the state
+      if (msg.kicked && msg.n > lastN) {
+        lastN = msg.n;
+        set({ status: 'rejected', error: typeof msg.error === 'string' ? msg.error.slice(0, 300) : 'El anfitrión te ha sacado de la sala.' });
+        return;
+      }
+      // (the answer to this player's last hello, once; an old welcome sent again is ignored)
+      if (msg.re !== nonce || answered) return;
+      answered = true;
+      lastN = msg.n;
+      if (msg.ok) {
+        const first = !state.lending.print;
+        set({ status: 'joined', error: null, hostId: msg.hostId, hostOnline: true });
+        if (first) set({ lending: { ...state.lending, print: await keyPrint(verifier.pinned) } });
+      } else if (state.status !== 'joined') set({ status: 'rejected', error: typeof msg.error === 'string' ? msg.error.slice(0, 300) : 'No se pudo entrar en la sala.' });
     } else if (msg.t === 'state' && msg.s && typeof msg.s === 'object') {
-      if (state.status !== 'joined') return;
+      if (state.status !== 'joined' || msg.n <= lastN) return;
+      lastN = msg.n;
       if (msg.full) gotFull = true;
       const view = { ...state.view, ...msg.s };
       set({ view, lending: lendingState({}, view) });
       if (!gotFull) send({ t: 'sync', id: identity.id });
-      if ('lending' in msg.s) checking = checking.then(() => checkOffer(msg.s.lending)).catch(err => console.error(err));
+      if ('lending' in msg.s) await checkOffer(msg.s.lending);
+    } else if (msg.t === 'notice' && (msg.to === identity.id || msg.to === '*') && typeof msg.text === 'string') {
+      if (msg.n <= lastN) return;
+      lastN = msg.n;
+      set({ notices: [...state.notices, { text: msg.text.slice(0, 300), at: Date.now() }].slice(-5) });
+    }
+  };
+
+  const offMessage = transport.onMessage(msg => {
+    if (closed || !msg || typeof msg !== 'object') return;
+    if (msg.t === 'welcome' || msg.t === 'state' || msg.t === 'notice') {
+      inbox = inbox.then(() => fromHost(msg)).catch(err => console.error(err));
     } else if (msg.t === 'whispers' && msg.to === identity.id) {
-      // Only once the host's signing key is known (checked with the lending offer)
-      checking = checking.then(async () => {
+      // Signed by the host's key (the one of the room code)
+      inbox = inbox.then(async () => {
         const keys = await whisperKeys;
-        const list = keys ? await readWhisperMessage(msg, { hostSignKey: pinned, privateKey: keys.privateKey, playerId: identity.id, code }) : null;
+        const list = keys && verifier.pinned ? await readWhisperMessage(msg, { hostSignKey: verifier.pinned, privateKey: keys.privateKey, playerId: identity.id, code }) : null;
         if (list && !closed) set({ whispers: list });
       }).catch(err => console.error(err));
-    } else if (msg.t === 'notice' && msg.to === identity.id && typeof msg.text === 'string') {
-      set({ notices: [...state.notices, { text: msg.text.slice(0, 300), at: Date.now() }].slice(-5) });
     }
   });
   // The host's offer to receive keys: only from the host's signing key
@@ -356,12 +432,12 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
       set({ lending: lendingState({ ready: false }) });
       return;
     }
-    const ok = await verifyLendingOffer(offer, { pinned, print: hostPrint });
+    // (signed by the host of the room code; never anybody else's)
+    if (!verifier.pinned) return;
+    const ok = await verifyLendingOffer(offer, { pinned: verifier.pinned, print: hostPrint });
     if (closed) return;
     // Not signed by the host we trust: ignored (nothing is ever lent to it)
     if (!ok) return;
-    if (!pinned) set({ lending: { ...state.lending, print: await keyPrint(ok.signKey) } });
-    pinned = ok.signKey;
     const renewed = !hostKey || hostKey.x !== ok.hostKey.x || hostKey.y !== ok.hostKey.y;
     hostKey = ok.hostKey;
     set({ lending: lendingState({ ready: true }) });
@@ -400,6 +476,8 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
     if (online && !state.hostOnline && state.status === 'joined') {
       // The host is back (maybe it reloaded): say hello again and ask for everything
       gotFull = false;
+      nonce = randomId('n');
+      answered = false;
       hello();
     }
     if (online !== state.hostOnline) set({ hostOnline: online });
@@ -417,7 +495,7 @@ export function createGuestSession({ transport, identity, name, code = '', hostP
      */
     async lendKey(key, label = '') {
       if (!isPlausibleGeminiKey(key)) return { ok: false, error: 'Eso no parece una clave de Gemini.' };
-      await checking;
+      await inbox;
       if (!hostKey) return { ok: false, error: 'El anfitrión aún no puede recibir claves.' };
       const clean = key.trim();
       if (lent.some(l => l.key === clean)) return { ok: false, error: 'Esa clave ya la has prestado.' };

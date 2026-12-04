@@ -8,9 +8,10 @@
 //  - The host makes an ECDH key pair when the room opens (only in memory, the
 //    private half can't even be exported) and shares the public half in the
 //    `lending` section of the state, signed with its own signing key (kept with
-//    the room, see useOnlineRoom.js). A player trusts the first signing key seen
-//    (or the one in the link, `&h=`), so nobody else in the channel can pass for
-//    the host and receive the key.
+//    the room, see useOnlineRoom.js). A player trusts only the signing key whose
+//    fingerprint is the room code (roomCode.js, hostSign.js; and the one in the
+//    link, `&h=`, if they came by it), so nobody else in the channel can pass for
+//    the host and receive the key, even when the code was typed by hand.
 //  - The player encrypts the key with an ephemeral ECDH pair + AES-GCM, bound to
 //    the room and to the player (so nobody can resend it as their own), and sends
 //    it in a signed intent like any other.
@@ -67,7 +68,7 @@ export async function createLendingOffer(signer) {
 
 /**
  * A player checks the host's offer: signed by the expected signing key.
- * @param pinned the signing key trusted so far (null: the first one seen)
+ * @param pinned the host's signing key (the one of the room code, see hostSign.js)
  * @param print  the fingerprint from the link, if any
  * @returns {Promise<{ hostKey, signKey } | null>}
  */

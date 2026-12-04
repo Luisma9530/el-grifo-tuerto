@@ -12,7 +12,7 @@ import OnlineToast from './OnlineToast';
 import DmAsksBanner from './DmAsksBanner';
 import { useGuestRoom } from '../../online/useOnlineRoom';
 import { roomLink } from '../../online/transport';
-import { controllerOf, canControl, playerName, claimOf, unreadChatCount, lastChatAt, normalizeCode, isDmRoom } from '../../online/room';
+import { controllerOf, canControl, playerName, claimOf, unreadChatCount, lastChatAt, normalizeCode, isDmRoom, formatCode, isOldCode } from '../../online/room';
 import { pendingRequest } from '../../online/dmRoom';
 import { getStoredGeminiKeys } from '../../utils/geminiKeys';
 import { useMediaQuery, WIDE_LAYOUT } from '../../hooks/useMediaQuery';
@@ -119,14 +119,16 @@ export default function GuestTable({ code, name, kind, onLeave }) {
           {room.status === 'rejected' ? (
             <>
               <WifiOff className="w-8 h-8 mx-auto text-red-300" />
-              <p className="text-stone-100 font-cinzel font-bold">No has podido entrar en la sala {code}</p>
+              <p className="text-stone-100 font-cinzel font-bold">No has podido entrar en la sala {formatCode(code)}</p>
               <p className="text-sm text-stone-300">{room.error}</p>
             </>
           ) : (
             <>
               <Loader2 className="w-8 h-8 mx-auto text-sky-300 animate-spin" />
-              <p className="text-stone-100 font-cinzel font-bold">Entrando en la sala {code}…</p>
-              <p className="text-xs text-stone-400">{room.error || 'Esperando al anfitrión. Si tarda, comprueba el código y que su partida esté abierta.'}</p>
+              <p className="text-stone-100 font-cinzel font-bold">Entrando en la sala {formatCode(code)}…</p>
+              <p className="text-xs text-stone-400">{room.error || (isOldCode(code)
+                ? 'Ese código es de una versión anterior y ya no abre ninguna sala: pide a quien abre la sala el enlace nuevo.'
+                : 'Esperando al anfitrión. Si tarda, comprueba el código y que su partida esté abierta.')}</p>
             </>
           )}
           <button onClick={onLeave} className="mt-2 px-4 py-2 rounded-xl border border-stone-700 text-stone-200 text-sm hover:bg-stone-800">Volver a la portada</button>
@@ -250,7 +252,7 @@ export default function GuestTable({ code, name, kind, onLeave }) {
         <div className="flex items-center gap-2 text-xs">
           <span className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${room.hostOnline ? 'border-sky-700/60 bg-sky-950/60 text-sky-200' : 'border-red-800/60 bg-red-950/50 text-red-200'}`}>
             {room.hostOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-            Sala {shared?.code || code}
+            Sala {formatCode(shared?.code || code)}
           </span>
           <span className="hidden md:inline text-stone-400">Juegas como <strong className="text-stone-100">{name}</strong></span>
         </div>

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   createRoom, joinPlayer, setPresence, claimCharacter, releaseCharacter, castVote, voteTally, breakTie, closeVote,
   restartVotes, controllerOf, ownerOf, canControl, leftoverCharacters, removePlayer, enqueueAction, cancelAction,
-  addChat, unreadChatCount, lastChatAt, restoreRoom, roomToSave, newRoomCode, normalizeCode, cleanName, MAX_PLAYERS, MAX_QUEUE_PER_PLAYER
+  addChat, unreadChatCount, lastChatAt, restoreRoom, roomToSave, normalizeCode, banPlayer, unbanPlayer, isBanned, BANNED_ERROR, cleanName, MAX_PLAYERS, MAX_QUEUE_PER_PLAYER
 } from './room';
 
 const CHARS = ['brena', 'tobias', 'ilsa', 'garr'];
@@ -14,14 +14,35 @@ const base = () => {
 };
 
 describe('codes and names', () => {
-  it('makes 6-character codes without look-alike characters', () => {
-    const code = newRoomCode();
-    expect(code).toMatch(/^[A-HJKMNP-Z2-9]{6}$/);
+  it('normalizes typed codes', () => {
     expect(normalizeCode(' ab-c 12 ')).toBe('ABC12');
   });
   it('cleans names', () => {
     expect(cleanName('  <Ana>   la   brava\n')).toBe('Ana la brava');
     expect(cleanName('x'.repeat(50))).toHaveLength(20);
+  });
+});
+
+describe('expelled players', () => {
+  it('cannot come back, neither with the same id nor with the same name', () => {
+    let room = setPresence(base(), ['a', 'b']);
+    room = { ...room, claims: { brena: 'a' } };
+    room = banPlayer(room, 'a');
+    expect(room.players.a).toBeUndefined();
+    expect(room.claims.brena).toBeUndefined();
+    expect(room.banned).toEqual([{ id: 'a', name: 'Ana' }]);
+    expect(joinPlayer(room, { id: 'a', name: 'Otra' })).toEqual({ ok: false, error: BANNED_ERROR });
+    expect(joinPlayer(room, { id: 'z', name: ' ana ' })).toEqual({ ok: false, error: BANNED_ERROR });
+    expect(joinPlayer(room, { id: 'z', name: 'Zoe' }).ok).toBe(true);
+    expect(isBanned(room, { id: 'b', name: 'Bea' })).toBe(false);
+  });
+  it('the host can let them in again, and the list is kept with the room', () => {
+    const room = banPlayer(base(), 'a');
+    expect(banPlayer(room, 'h')).toBe(room);
+    const restored = restoreRoom(JSON.parse(JSON.stringify(roomToSave(room))));
+    expect(restored.banned).toEqual([{ id: 'a', name: 'Ana' }]);
+    expect(restoreRoom({ ...roomToSave(room), banned: 'basura' }).banned).toEqual([]);
+    expect(joinPlayer(unbanPlayer(restored, 'a'), { id: 'a', name: 'Ana' }).ok).toBe(true);
   });
 });
 

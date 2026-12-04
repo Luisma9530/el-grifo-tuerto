@@ -21,6 +21,8 @@
 //     requests: [{ id, kind, playerId, payload, label, at }]   // human DM: what the players ask the DM (dmRoom.js)
 //     askedAt: { ['kind:playerId']: time }                     // human DM: last request of each kind, for the cooldown
 //     dmHeld: [characterId]   // human DM: characters of absent players the DM plays meanwhile (dmRoom.js)
+//     banned: [{ id, name }]  // players the host expelled: they can't come back, by id nor by name
+//                             // (host only: never shared, see snapshot.js publicRoom)
 //   }
 //
 // With a human DM (`mode: 'dm'`) the host only directs: they never play a character,
@@ -37,17 +39,28 @@ export const MAX_QUEUE_PER_PLAYER = 2;
 export const MAX_CHAT = 80;
 export const MAX_NAME = 20;
 
-const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L
-
-/** A short code that is easy to read aloud: 6 characters without look-alikes. */
-export function newRoomCode(random = Math.random) {
-  let code = '';
-  for (let i = 0; i < 6; i++) code += ROOM_ALPHABET[Math.floor(random() * ROOM_ALPHABET.length)];
-  return code;
-}
+export const MAX_BANNED = 30;
+export const BANNED_ERROR = 'El anfitrión no te deja entrar en esta sala.';
 
 /** "ab-c d3" → "ABCD3" (codes are typed by hand) */
 export const normalizeCode = text => String(text || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+
+/** Characters of a room code (the fingerprint of the host's key, see roomCode.js). */
+export const CODE_LENGTH = 10;
+
+/** A code of an earlier version (6 characters, not a fingerprint): it no longer opens any room. */
+export const isOldCode = code => {
+  const clean = normalizeCode(code);
+  return clean.length > 0 && clean.length < CODE_LENGTH;
+};
+
+/** "K7RM2Q8XPA" → "K7RM2-Q8XPA" (to show it and read it aloud; the dash is not part of it). */
+export function formatCode(code) {
+  const clean = normalizeCode(code);
+  if (clean.length !== CODE_LENGTH) return clean;
+  const half = CODE_LENGTH / 2;
+  return `${clean.slice(0, half)}-${clean.slice(half)}`;
+}
 
 /** A clean player name: trimmed, single spaces, no control characters, at most MAX_NAME. */
 export function cleanName(text) {
@@ -81,7 +94,8 @@ export function createRoom({ code, hostId, hostName, mode = 'duncan' }) {
     mode: ROOM_MODES.includes(mode) ? mode : 'duncan',
     requests: [],
     askedAt: {},
-    dmHeld: []
+    dmHeld: [],
+    banned: []
   };
 }
 
@@ -110,7 +124,8 @@ export function restoreRoom(saved, { hostId, hostName } = {}) {
   // (the requests to the DM were for that session: they are asked again)
   return {
     ...room, players, queue: [], ties: saved.ties || {}, chat: Array.isArray(saved.chat) ? saved.chat.slice(-MAX_CHAT) : [], shareScenes: saved.shareScenes === true,
-    mode: ROOM_MODES.includes(saved.mode) ? saved.mode : 'duncan', requests: [], askedAt: {}, dmHeld: []
+    mode: ROOM_MODES.includes(saved.mode) ? saved.mode : 'duncan', requests: [], askedAt: {}, dmHeld: [],
+    banned: normalizeBanned(saved.banned)
   };
 }
 
@@ -128,6 +143,7 @@ export function joinPlayer(room, { id, name }) {
   const clean = cleanName(name);
   if (!id || typeof id !== 'string') return { ok: false, error: 'Falta el identificador del jugador.' };
   if (!clean) return { ok: false, error: 'Escribe un nombre para entrar.' };
+  if (isBanned(room, { id, name: clean })) return { ok: false, error: BANNED_ERROR };
   const existing = room.players[id];
   if (existing) {
     if (existing.isHost) return { ok: false, error: 'Ese identificador es el del anfitrión.' };
@@ -196,6 +212,32 @@ export function removePlayer(room, id) {
   };
   return pruneHeld(next);
 }
+
+/** A clean list of expelled players (older rooms have none). */
+export function normalizeBanned(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(b => b && typeof b.id === 'string' && b.id.length <= 40)
+    .map(b => ({ id: b.id, name: cleanName(b.name) }))
+    .slice(-MAX_BANNED);
+}
+
+/** Whether a player was expelled: the same id, or the same name. */
+export const isBanned = (room, { id, name } = {}) => (room?.banned || []).some(b => b.id === id || (name && b.name && sameName(b.name, name)));
+
+/**
+ * The host expels a player: removed (see removePlayer) and they can't come back,
+ * neither from that browser nor with that name (until the host lets them).
+ */
+export function banPlayer(room, id) {
+  const player = room.players[id];
+  if (!player || player.isHost) return room;
+  const banned = [...(room.banned || []).filter(b => b.id !== id), { id, name: player.name }].slice(-MAX_BANNED);
+  return { ...removePlayer(room, id), banned };
+}
+
+/** The host lets an expelled player come back. */
+export const unbanPlayer = (room, id) => ({ ...room, banned: (room.banned || []).filter(b => b.id !== id) });
 
 // ---------------------------------------------------------------- control
 
@@ -380,6 +422,7 @@ export const lastChatAt = chat => (chat || []).reduce((max, line) => Math.max(ma
 export const roomToSave = room => ({
   code: room.code, hostId: room.hostId, players: room.players, claims: room.claims, voted: room.voted, votes: room.votes, ties: room.ties, chat: room.chat.slice(-30),
   shareScenes: Boolean(room.shareScenes),
-  mode: isDmRoom(room) ? 'dm' : 'duncan'
+  mode: isDmRoom(room) ? 'dm' : 'duncan',
+  banned: room.banned || []
   // (dmHeld is not kept: the DM takes them again if they want)
 });
