@@ -61,6 +61,33 @@ describe('the board editor', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('paints dragging the pointer over the squares; starting on one that has it, the stroke clears', () => {
+    const el = render(<DmFightSetup mode="board" heroes={placeholderHeroes(4, 3)} world={null} rollDie={ten} onStart={() => {}} onSaveBoard={async () => ({ ok: true })} onClose={() => {}} />);
+    act(() => byText(el, 'Muro').click());
+    const pointer = (x, y, type) => act(() => cell(el, x, y).dispatchEvent(new MouseEvent(type, { bubbles: true, buttons: 1 })));
+    const walls = () => [...el.querySelectorAll('[role="gridcell"]')].filter(c => /^Muro/.test(c.title)).length;
+    pointer(1, 2, 'pointerdown');
+    pointer(2, 2, 'pointerover');
+    pointer(3, 2, 'pointerover');
+    pointer(3, 2, 'pointerover'); // the same square again: still a wall
+    pointer(4, 2, 'pointerover');
+    // the click that ends the stroke does not undo the first square
+    act(() => cell(el, 4, 2).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })));
+    act(() => el.querySelector('[role="grid"]').dispatchEvent(new MouseEvent('pointerup', { bubbles: true })));
+    expect(walls()).toBe(4);
+    // Moving without the button down paints nothing
+    pointer(6, 2, 'pointerover');
+    expect(walls()).toBe(4);
+    // A stroke that starts on a wall clears
+    pointer(2, 2, 'pointerdown');
+    pointer(3, 2, 'pointerover');
+    act(() => el.querySelector('[role="grid"]').dispatchEvent(new MouseEvent('pointerup', { bubbles: true })));
+    expect(walls()).toBe(2);
+    // The keyboard (a click without a pointer) still paints one square
+    act(() => cell(el, 8, 2).click());
+    expect(walls()).toBe(3);
+  });
+
   it('a DM plays on a board of the campaign: the zone\'s one comes chosen', () => {
     let draft = clearTerrain(draftFight([], placeholderHeroes(4, 1), { terrain: 'dungeon', seed: 1, size: 8 }, ten));
     draft = { ...draft, map: { ...draft.map, obstacles: [{ x: 2, y: 2, kind: 'pillar' }] } };

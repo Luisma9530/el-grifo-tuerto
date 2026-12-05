@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { X, Shuffle, Swords, Undo2, Wand2, Map as MapIcon, Save, Eraser, Loader2, Ban } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import EncounterBuilder from '../game/EncounterBuilder';
@@ -11,7 +11,7 @@ import { draftFromPrepared, preparedGroups, draftFromBoard } from '../../utils/d
 import { MAX_PREPARED_NAME, MAX_PREPARED_NOTE } from '../../utils/dmPrep';
 import {
   BRUSHES, BOARD_SIZES, DEFAULT_BOARD_SIZE, MAX_BOARD_NAME, MAX_BOARD_NOTE, paintCell, clearTerrain, resizeDraft,
-  boardFromDraft, boardProblem, normalizeCustomBoard, randomTerrain
+  boardFromDraft, boardProblem, normalizeCustomBoard, randomTerrain, strokeBrush
 } from '../../utils/customBoard';
 
 const newSeed = () => Math.floor(Math.random() * 4294967296);
@@ -64,7 +64,11 @@ export default function DmFightSetup({
     return editing ? (launch?.draft?.map?.terrain || 'dungeon') : placeTerrain;
   };
   const [layout, setLayout] = useState(startLayout);
-  const [draft, setDraft] = useState(() => launch?.draft || null);
+  const [draft, setDraftState] = useState(() => launch?.draft || null);
+  // The latest draft, for strokes faster than a render (several squares between two renders)
+  const draftRef = useRef(draft);
+  const setDraft = next => { draftRef.current = next; setDraftState(next); };
+  const strokeRef = useRef(null);
   const [picking, setPicking] = useState(false);
   const [selected, setSelected] = useState(null);
   const [tool, setTool] = useState(editing ? 'terrain' : 'creature'); // 'creature' | 'trap' | 'terrain'
@@ -119,12 +123,23 @@ export default function DmFightSetup({
   const unplaced = unplacedEnemies(draft);
   const nameOf = uid => heroes.find(h => h.id === uid)?.name || draft.enemies.find(e => e.uid === uid)?.name || '';
   const currentBrush = BRUSHES.find(b => b.id === brush);
+  // Painting squares: a tap paints (or clears with the same brush); a stroke dragged over the
+  // board does the same on every square it crosses (BattleMap's editor.onPaint)
+  const onPaint = (cell, phase) => {
+    const current = draftRef.current;
+    if (phase === 'start') {
+      strokeRef.current = strokeBrush(current, cell, brush);
+      setError(null);
+      setSaved(null);
+    }
+    const res = paintCell(current, cell, strokeRef.current || brush, { toggle: false });
+    if (res.ok) { if (res.draft !== current) setDraft(res.draft); } else if (phase === 'start') setError(res.error);
+  };
   const onCell = cell => {
     setError(null);
     setSaved(null);
     if (tool === 'terrain') {
-      const res = paintCell(draft, cell, brush);
-      if (res.ok) setDraft(res.draft); else setError(res.error);
+      onPaint(cell, 'start');
       return;
     }
     if (tool === 'trap') {
@@ -159,7 +174,7 @@ export default function DmFightSetup({
   };
 
   const hint = tool === 'terrain'
-    ? `Pulsa casillas para poner «${currentBrush?.name}» (otra vez: la quitas).`
+    ? `Pulsa o arrastra por las casillas para poner «${currentBrush?.name}» (sobre una que ya lo tiene: lo quitas).`
     : tool === 'trap'
       ? (trap ? `Pulsa una casilla libre para esconder «${trap.name}» (otra vez en la trampa: la quitas).` : 'Elige una trampa a la derecha.')
       : selected ? `Pulsa una casilla libre para poner a ${nameOf(selected)}.` : unplaced.length ? 'Elige una criatura.' : draft.enemies.length ? 'Todas colocadas: pulsa una para moverla.' : 'Sin criaturas por ahora.';
@@ -169,8 +184,8 @@ export default function DmFightSetup({
     : preparing ? 'Preparar encuentro · se guarda con la campaña' : prepared ? `Encuentro preparado · ${prepared.name}` : board ? `Tablero · ${board.name}` : 'Montar combate · solo lo ves tú';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md" onClick={onClose}>
-      <div className="w-full max-w-4xl max-h-[94vh] flex flex-col rounded-2xl bg-[#131018] border-2 border-violet-900/60 shadow-2xl" onClick={e => e.stopPropagation()}
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/90" onClick={onClose}>
+      <div className="w-full max-w-4xl max-h-[94vh] flex flex-col rounded-2xl bg-[#131018] border-2 border-violet-900/60" onClick={e => e.stopPropagation()}
         role="dialog" aria-modal="true" aria-labelledby="dm-setup-title">
         <header className="p-4 border-b border-violet-950/60 flex items-start justify-between gap-3">
           <div>
@@ -179,10 +194,10 @@ export default function DmFightSetup({
           </div>
           <button onClick={onClose} className="p-2 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800" aria-label="Cerrar"><X className="w-5 h-5" /></button>
         </header>
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 grid gap-4 md:grid-cols-[1fr_17rem] text-xs text-stone-200">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-[#131018] rounded-b-2xl p-4 grid gap-4 md:grid-cols-[1fr_17rem] text-xs text-stone-200">
           <div className="space-y-2">
             <BattleMap encounter={draft} heroes={heroes} choices={null} turnUid={null} targetUid={null} onSelectTarget={null} onMove={null}
-              nameOf={nameOf} editor={{ onCell, selected: tool === 'creature' ? selected : null }} />
+              nameOf={nameOf} editor={{ onCell, selected: tool === 'creature' ? selected : null, ...(tool === 'terrain' ? { onPaint } : {}) }} />
             <p className="text-[11px] text-stone-400 text-center">{hint}</p>
             {editing && <p className="text-[11px] text-stone-500 text-center">Los héroes empiezan en las filas de abajo y pueden salir del combate por cualquier borde, como en todos los tableros.</p>}
             {error && <p className="text-red-300 text-center" role="alert">{error}</p>}

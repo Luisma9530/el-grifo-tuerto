@@ -124,9 +124,10 @@ function replaceHeroes(draft, map, heroUids) {
  * Paint a square of the draft with a brush (BRUSHES). The same brush on a square
  * that already has it clears it. An obstacle never goes on a creature or a hidden
  * trap; on a hero (who is not saved) it sends the hero to another free square.
+ * `toggle: false` (the rest of a stroke dragged over the board): the same brush leaves it as it is.
  * @returns {{ ok: true, draft } | { ok: false, error }}
  */
-export function paintCell(draft, cell, brushId) {
+export function paintCell(draft, cell, brushId, { toggle = true } = {}) {
   const brush = brushById(brushId);
   const map = draft?.map;
   if (!brush) return { ok: false, error: 'Elige qué pintar.' };
@@ -137,7 +138,7 @@ export function paintCell(draft, cell, brushId) {
   if (brush.layer === ERASE) return { ok: true, draft: { ...draft, map: { ...map, obstacles, difficult } } };
   const current = brush.layer === 'obstacle' ? obstacleAt(map, at) : difficultAt(map, at);
   if (current?.kind === brush.kind) {
-    return { ok: true, draft: { ...draft, map: { ...map, obstacles, difficult } } };
+    return toggle ? { ok: true, draft: { ...draft, map: { ...map, obstacles, difficult } } } : { ok: true, draft };
   }
   if (brush.layer === 'difficult') {
     return { ok: true, draft: { ...draft, map: { ...map, obstacles, difficult: [...difficult, { ...at, kind: brush.kind }] } } };
@@ -174,6 +175,18 @@ export function randomTerrain(draft, seed = 1) {
   const heroes = heroUidsOf(map);
   const tokens = Object.fromEntries(Object.entries(map.tokens).filter(([, t]) => t.side === 'enemy'));
   return { ...draft, map: replaceHeroes(draft, { ...next, tokens }, heroes) };
+}
+
+/**
+ * What a stroke dragged from `cell` does with this brush: the same brush on a square
+ * that already has it starts an erasing stroke (as a tap clears it), otherwise a painting one.
+ */
+export function strokeBrush(draft, cell, brushId) {
+  const brush = brushById(brushId);
+  const map = draft?.map;
+  if (!brush || brush.layer === ERASE || !map) return brushId;
+  const current = brush.layer === 'obstacle' ? obstacleAt(map, cell) : difficultAt(map, cell);
+  return current?.kind === brush.kind ? ERASE : brushId;
 }
 
 /** An empty board: no obstacles nor difficult terrain (creatures and traps stay). */
