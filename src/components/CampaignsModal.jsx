@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import { formatCoins } from '../utils/items';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { 
@@ -21,6 +21,8 @@ import { useCloudSaves } from '../cloud/useCloudSaves';
 import { removeCloudLink } from '../cloud/cloudSaves';
 import { CloudAccountBox, CloudCampaignList, CloudConflictDialog } from './cloud/CloudSaves';
 
+const LibraryModal = lazy(() => import('./library/LibraryModal'));
+
 // The account and cloud saves exist only where Supabase is configured
 const CLOUD_ENABLED = Boolean(supabaseSettings());
 
@@ -31,7 +33,8 @@ export default function CampaignsModal({
   onSelectCampaign,
   onStartNewCampaign
 }) {
-  useEscapeKey(isOpen, onClose);
+  const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  useEscapeKey(isOpen && !isLibraryOpen, onClose);
   const [campaigns, setCampaigns] = useState([]);
   const [notification, setNotification] = useState(null);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
@@ -323,7 +326,7 @@ export default function CampaignsModal({
           {/* Optional account and cloud saves */}
           {CLOUD_ENABLED && !isCreatingNew && (
             <div className="space-y-3">
-              <CloudAccountBox account={cloud.account} />
+              <CloudAccountBox account={cloud.account} onOpenLibrary={() => setIsLibraryOpen(true)} />
               {cloud.signedIn && <CloudCampaignList cloud={cloud} />}
               {cloud.signedIn && campaigns.length > 0 && (
                 <h4 className="font-cinzel text-sm font-bold text-amber-200 pt-2">En este navegador</h4>
@@ -524,6 +527,11 @@ export default function CampaignsModal({
 
       </div>
       <CloudConflictDialog conflict={cloud.conflict} onChoose={cloud.resolveConflict} onCancel={cloud.cancelConflict} />
+      {isLibraryOpen && (
+        <Suspense fallback={null}>
+          <LibraryModal isOpen onClose={() => setIsLibraryOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

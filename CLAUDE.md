@@ -41,6 +41,7 @@ Los componentes React solo llaman a esas funciones. `src/data` son tablas del SR
 | Pantalla de juego (orquestador) | `components/GameScreen.jsx` (migra la partida) → `components/TavernApp.jsx` (todo el estado y los handlers) → `components/game/GameLayout.jsx` |
 | Estado de partida y guardado | `utils/campaignStorage.js` (`migrateCampaign`, guardar, exportar/importar JSON), `utils/campaignIndex.js` (lectura ligera para la portada), `utils/backupReminder.js`, `utils/saveSlots.js` |
 | Cuenta y partidas en la nube | `online/supabaseClient.js` (cliente único y perezoso, compartido con las salas), `cloud/cloudAccount.js` (sesión: enlace mágico, contraseña, Google), `cloud/cloudSaves.js` (tabla, hash del contenido, `resolveSync`, enlaces `tavern_cloud_links`), `cloud/autoSync.js` (sube sola la partida ya enlazada), `cloud/useCloudSaves.js`, UI `components/cloud/CloudSaves.jsx` dentro de `CampaignsModal.jsx`; SQL en `supabase/migrations/` |
+| Biblioteca de la cuenta | `library/library.js` (tabla `library_items`, `LIBRARY_KINDS`: hoy `character`; zonas, tableros, aventuras y criaturas serán tipos nuevos; `LIBRARY_LIMIT`), `library/characterTemplate.js` (plantilla = borrador del creador con versión, `draftFromTemplate` valida y migra), `library/useLibrary.js`, UI `components/library/LibraryModal.jsx` (desde la cuenta en `CloudSaves`) y `WizardLibrary.jsx` (usar y guardar en `CharacterWizard`); SQL en `supabase/migrations/20261205000000_library_items.sql` |
 | Duncan: prompt y respuesta | `utils/dmPrompt.js` (`buildDMPrompt`, `dmResponseSchema`, `parseDMReply`, limpiadores `clean*`), `utils/campaignMemory.js` (resumen corto en vez de la crónica entera) |
 | Duncan: llamada y turno | `utils/gameEngine.js` (`generateDMResponse`: decide IA o motor local, tiradas, emboscadas, tiendas) |
 | Cliente Gemini y fallback | `utils/geminiClient.js` (`GEMINI_MODELS = flash-latest → flash-lite-latest`; si un modelo da 503/cuota pasa al otro y recuerda el preferido un rato), `utils/geminiKeys.js` (claves en `localStorage` `tavern_gemini_keys`, rotación), `utils/sceneKeys.js` (qué claves usa cada escena online) |
@@ -182,6 +183,13 @@ Los números de línea son orientativos: confírmalos con grep.
   `supabase/migrations/`, `CLOUD_LIMIT` en `cloudSaves.js`; actualizar una que ya está siempre se puede). El SQL se aplica
   a mano en el panel. El inicio de sesión usa PKCE (`flowType: 'pkce'`): el enlace mágico o Google vuelven con `?code=…`,
   que solo sirve en el navegador que lo pidió.
+- **Biblioteca (plantillas de personaje):** con sesión, el creador guarda el personaje terminado como plantilla («Guardar como
+  plantilla en mi Biblioteca») y lo rellena desde una («Mi Biblioteca»), para revisarlo y confirmarlo. La plantilla es un MODELO:
+  guarda el borrador del creador (`{ v, draft }`), no la ficha; equipo, PG y oro salen de las reglas al construirla, y nada de la
+  campaña vuelve a la plantilla. Cada modo sigue con sus reglas: online viaja el borrador como siempre y el anfitrión lo valida,
+  tira los dados y construye la ficha sin oro; en solitario se conservan las tiradas de la plantilla. Al cargar se valida y migra
+  (`draftFromTemplate`); una plantilla de una versión más nueva se rechaza. Tabla `library_items` con RLS, `user_id` lo pone la
+  base de datos, 64 KB por fila, 50 por tipo y cuenta (`LIBRARY_LIMIT`), nunca claves de Gemini (`containsSecret`).
 - **Claves de Gemini en el navegador:** solo `tavern_gemini_keys` (lista); el antiguo `tavern_gemini_key` se lee si no hay
   lista y se borra al guardarla. En Ajustes (y al cerrar sesión, si se marca) se pueden borrar todas (`clearStoredGeminiKeys`).
   Prestar una clave avisa de que el anfitrión puede verla.

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Cloud, CloudDownload, LogOut, Mail, KeyRound, Play, Trash2, RefreshCw, AlertTriangle, Loader2 } from 'lucide-react';
+import { BookMarked, Cloud, CloudDownload, LogOut, Mail, KeyRound, Play, Trash2, RefreshCw, AlertTriangle, Loader2 } from 'lucide-react';
 import {
   signInWithMagicLink, signInWithPassword, signUpWithPassword, signInWithGoogle, signOut, clearCloudMessages
 } from '../../cloud/cloudAccount';
@@ -20,7 +20,7 @@ const STATE_LABELS = {
 };
 
 /** Sign in / signed in box (only rendered when Supabase is configured). */
-export function CloudAccountBox({ account }) {
+export function CloudAccountBox({ account, onOpenLibrary = null }) {
   const [mode, setMode] = useState('link'); // 'link' | 'password'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -64,6 +64,17 @@ export function CloudAccountBox({ account }) {
             <Cloud className="w-4 h-4 text-sky-400" />
             <span>Sesión iniciada como <strong className="text-sky-200">{account.user?.email || 'tu cuenta'}</strong></span>
           </p>
+          <div className="flex items-center gap-1.5">
+          {onOpenLibrary && (
+            <button
+              type="button"
+              onClick={onOpenLibrary}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-stone-950 text-xs font-bold"
+              title="Tus plantillas de personaje guardadas en la cuenta"
+            >
+              <BookMarked className="w-3.5 h-3.5" /> Mi Biblioteca
+            </button>
+          )}
           <button
             type="button"
             onClick={() => act(async () => {
@@ -75,6 +86,7 @@ export function CloudAccountBox({ account }) {
           >
             <LogOut className="w-3.5 h-3.5" /> Cerrar sesión
           </button>
+          </div>
         </div>
         {getStoredGeminiKeys().length > 0 && (
           <label className="flex items-start gap-2 text-[11px] text-stone-400 cursor-pointer">
