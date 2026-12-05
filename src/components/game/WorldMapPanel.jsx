@@ -44,9 +44,14 @@ export default function WorldMapPanel({
   quests = [], onAbandonQuest = () => {}, onQuestSeen = () => {},
   members = [], meetingNodeId = null, travelLocked = null, unknownToPlayers = null,
   // Add a zone of the account's Library to this world (utils/libraryImport.js): (item, { known }) → { ok, text?, error? }; null: not here
-  onAddZone = null
+  onAddZone = null,
+  // Take one of them out (only while nobody of the party is there): (nodeId) → { ok, text?, error? }; null: not here
+  onRemoveZone = null
 }) {
   const [pickingZone, setPickingZone] = useState(false);
+  const [removing, setRemoving] = useState(null);
+  const [zoneNote, setZoneNote] = useState(null);
+  const ownZones = onRemoveZone ? world.mapNodes.filter(isCustomZone) : [];
   const hiddenFromPlayers = node => Boolean(unknownToPlayers?.includes(node.id));
   const [tab, setTab] = useState('map'); // 'map' | 'quests' | 'diary'
   const travel = node => {
@@ -128,6 +133,24 @@ export default function WorldMapPanel({
             <BookMarked className="w-3.5 h-3.5" /> Añadir una zona de mi Biblioteca
           </button>
         )}
+        {ownZones.length > 0 && (
+          <ul className="space-y-1" aria-label="Tus zonas en este mundo">
+            {ownZones.map(n => (
+              <li key={n.id} className="flex items-center gap-1.5 text-[11px] text-stone-300">
+                <span className="flex-1 min-w-0 truncate">🗺️ {n.name}</span>
+                {removing === n.id ? (
+                  <>
+                    <button type="button" onClick={() => { const res = onRemoveZone(n.id); setRemoving(null); setZoneNote(res.ok ? { ok: true, text: res.text } : { ok: false, text: res.error }); }} className="px-1.5 py-0.5 rounded border border-red-700 text-red-200">Sí, quitarla</button>
+                    <button type="button" onClick={() => setRemoving(null)} className="px-1.5 py-0.5 rounded border border-stone-700 text-stone-300">No</button>
+                  </>
+                ) : (
+                  <button type="button" onClick={() => { setRemoving(n.id); setZoneNote(null); }} className="px-1.5 py-0.5 rounded border border-stone-800 text-stone-400 hover:text-red-300" title="Quitarla del mapa (su tablero se queda en la campaña)" aria-label={`Quitar ${n.name} del mundo`}>Quitar</button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {zoneNote && <p className={`text-[11px] ${zoneNote.ok ? 'text-emerald-300' : 'text-red-300'}`} role="status">{zoneNote.text}</p>}
         {pickingZone && onAddZone && (
           <Suspense fallback={null}>
             <ZonePickerDialog onPick={onAddZone} onClose={() => setPickingZone(false)}

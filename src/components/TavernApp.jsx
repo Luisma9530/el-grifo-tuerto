@@ -29,7 +29,7 @@ import {
 import { startDraft, springTrapOutside, moveEnemyByDm, preparedFromDraft, placeholderHeroes } from '../utils/dmCombat';
 import { savePrepared, removePrepared } from '../utils/dmPrep';
 import { normalizeCampaignBoards, addCampaignBoard, removeCampaignBoard, boardOfNode, boardBattlefield, withBoardTraps } from '../utils/customBoard';
-import { isCustomZone } from '../utils/customZones';
+import { isCustomZone, removeZoneFromWorld } from '../utils/customZones';
 import { importZone } from '../utils/libraryImport';
 import { supabaseSettings, hasStoredSession } from '../online/supabaseClient';
 import { saveCustomEvent, removeCustomEvent } from '../utils/traps';
@@ -66,7 +66,7 @@ import {
 } from '../utils/partyActions';
 import { makeRecruitOffer, departingMember, withoutOfferChoices } from '../utils/recruit';
 import {
-  initFog, revealOccupied, discoverNodes, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers, visibleMarkers,
+  initFog, revealOccupied, discoverNodes, occupiedNodeIds, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers, visibleMarkers,
   memberView, shareKnowledge, newAcquaintances
 } from '../utils/mapFog';
 import {
@@ -2221,6 +2221,13 @@ export default function TavernApp({
       if (res.ok) setCampaignBoards(res.boards);
       return res;
     },
+    // Only while nobody of the party is there (nor meets there); its board stays in the campaign
+    removeZone: nodeId => {
+      const occupied = [...occupiedNodeIds(worldState, partyRef.current), ...(partyRef.current.split?.meetingNodeId ? [partyRef.current.split.meetingNodeId] : [])];
+      const res = removeZoneFromWorld(worldState, nodeId, { occupied });
+      if (res.ok) setWorld(res.world);
+      return res.ok ? { ok: true, text: `«${res.node.name}» ya no está en el mapa.` } : res;
+    },
     launchBoard: board => { setIsDmPrepOpen(false); openDmSetup('play', null, board); },
     removeBoard: id => setCampaignBoards(list => removeCampaignBoard(list, id))
   };
@@ -2537,6 +2544,7 @@ export default function TavernApp({
             onQuestSeen={handleQuestSeen}
             onOpenShop={encounter ? null : humanDm && !dmActs ? dmOnly : handleOpenShop}
             onAddZone={encounter || !libraryAvailable ? null : (item, { known }) => libraryTools.addZone(item.zone, { libraryId: item.libraryId, board: item.board, boardLibraryId: item.boardLibraryId, known })}
+            onRemoveZone={encounter ? null : libraryTools.removeZone}
           />
         </SideColumn>
 

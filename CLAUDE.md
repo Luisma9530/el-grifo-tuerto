@@ -201,13 +201,17 @@ Los números de línea son orientativos: confírmalos con grep.
   pendiente (sin camino, no se inventa) y se convierte en camino sola si ese lugar o zona se añade después. El nombre no puede
   repetir el de otro lugar. Los jugadores de un DM humano solo ven nombre y descripción (`fogForPlayers` quita `zone`).
   El DM añade zonas («ya la conocen» o desconocida) y copia tableros desde «Preparado para la sesión»; al montar un combate en
-  una zona con tablero, ese tablero sale elegido.
+  una zona con tablero, ese tablero sale elegido. Una zona se puede quitar del mundo (`removeZoneFromWorld`) solo si nadie del
+  grupo está en ella (ni es el punto de reunión): sus caminos desaparecen, las conexiones de otras zonas hacia ella vuelven a
+  quedar pendientes y su tablero copiado se queda en la campaña. Los peligros son solo texto; el inicio y la salida de los
+  héroes no se configuran.
 - **Zonas propias con Duncan:** el jugador (con sesión) las añade al crear la campaña (`PartySetup`) o después desde el mapa.
   Duncan recibe en el prompt la zona donde está la escena (descripción, terreno, peligros, solo sus caminos conocidos, si tiene
   tablero) y las otras zonas conocidas, con la orden de no contradecirlas ni inventar caminos; las desconocidas solo como «lugar
   cercano que no conocen» (como cualquier lugar) y las conexiones pendientes nunca. Nombrar una zona desconocida solo la
   descubre si un camino la une a un lugar conocido (`mentionedNodes`). Un combate en una zona usa su terreno y, si tiene tablero,
   sus casillas tal cual y sus trampas ocultas (ocultas también a los jugadores, `withoutHiddenTraps`); las criaturas las elige Duncan.
+  Desde el mapa también se quita una zona propia (mismas condiciones que con DM).
 - **Claves de Gemini en el navegador:** solo `tavern_gemini_keys` (lista); el antiguo `tavern_gemini_key` se lee si no hay
   lista y se borra al guardarla. En Ajustes (y al cerrar sesión, si se marca) se pueden borrar todas (`clearStoredGeminiKeys`).
   Prestar una clave avisa de que el anfitrión puede verla.

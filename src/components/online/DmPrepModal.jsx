@@ -26,7 +26,8 @@ const monsterName = id => getMonster(id)?.name || id;
  * The account's Library (zones and boards, utils/customZones.js and customBoard.js):
  * boards: the campaign's copies of custom boards; zones: the custom zones of the world (nodes);
  * libraryTools: { addZone(zone, { libraryId, board, boardLibraryId, known }) → { ok, text?, error? },
- *   copyBoard(board, libraryId) → { ok, error? }, launchBoard(board), removeBoard(id) }
+ *   copyBoard(board, libraryId) → { ok, error? }, launchBoard(board), removeBoard(id),
+ *   removeZone(nodeId) → { ok, text?, error? } (only while nobody of the party is there) }
  */
 export default function DmPrepModal({ prepared, events, heroes, tools, canLaunch, launchNote = null, standIn = null, onClose, boards = [], zones = [], libraryTools = null }) {
   useEscapeKey(true, onClose);
@@ -167,9 +168,19 @@ export default function DmPrepModal({ prepared, events, heroes, tools, canLaunch
                   <p className="font-semibold text-stone-300">Zonas propias en este mundo</p>
                   <ul className="space-y-1">
                     {zones.map(n => (
-                      <li key={n.id} className="p-1.5 rounded border border-stone-800 bg-black/20">
-                        <span className="text-stone-100 font-semibold">{n.name}</span>
-                        <span className="block text-[11px] text-stone-400">{zoneNotes(n)}{n.zone.boardId && boards.some(b => b.id === n.zone.boardId) ? ` · tablero: ${boards.find(b => b.id === n.zone.boardId).name}` : ''}</span>
+                      <li key={n.id} className="p-1.5 rounded border border-stone-800 bg-black/20 flex items-start gap-1.5">
+                        <span className="flex-1 min-w-0">
+                          <span className="text-stone-100 font-semibold">{n.name}</span>
+                          <span className="block text-[11px] text-stone-400">{zoneNotes(n)}{n.zone.boardId && boards.some(b => b.id === n.zone.boardId) ? ` · tablero: ${boards.find(b => b.id === n.zone.boardId).name}` : ''}</span>
+                        </span>
+                        {confirming === n.id ? (
+                          <>
+                            <button type="button" onClick={() => { const res = libraryTools.removeZone(n.id); setConfirming(null); setMessage({ ok: res.ok, text: res.ok ? res.text : res.error }); }} className={`${button} border-red-700 text-red-200`}>Sí, quitarla</button>
+                            <button type="button" onClick={() => setConfirming(null)} className={`${button} border-stone-700 text-stone-300`}>No</button>
+                          </>
+                        ) : (
+                          <button type="button" onClick={() => setConfirming(n.id)} className={`${button} border-stone-700 text-stone-400`} title="Quitarla del mapa (su tablero se queda en la campaña)" aria-label={`Quitar ${n.name} del mundo`}><Trash2 className="w-3 h-3" /></button>
+                        )}
                       </li>
                     ))}
                   </ul>
