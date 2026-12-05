@@ -215,7 +215,7 @@ export function storeCampaignRecord(record) {
  * Create a new brand-new campaign initialized with world & character
  */
 // `messages` / `suggestedActions`: an opening of its own (a campaign that starts apart, see origins.js)
-export function createNewCampaign({ world, character = null, party = null, title, messages = null, suggestedActions = null, dmTable = null }) {
+export function createNewCampaign({ world, character = null, party = null, title, messages = null, suggestedActions = null, dmTable = null, boards = null }) {
   const initialMessages = messages?.length ? messages : [
     {
       sender: 'duncan',
@@ -239,6 +239,8 @@ export function createNewCampaign({ world, character = null, party = null, title
     messages: initialMessages,
     suggestedActions: suggestedActions && dmTable ? suggestedActions : defaultActions,
     ...(dmTable ? { dmTable } : {}),
+    // Custom boards of the zones brought from the Library (customBoard.js)
+    ...(boards?.length ? { boards } : {}),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };

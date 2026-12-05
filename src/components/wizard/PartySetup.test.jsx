@@ -65,3 +65,18 @@ describe('PartySetup: cómo empieza la historia', () => {
     expect(onStart).toHaveBeenCalledWith(members, { mode: 'together' });
   });
 });
+
+describe('PartySetup: zonas de la Biblioteca', () => {
+  it('solo con cuenta; las elegidas se listan y se pueden quitar', () => {
+    mount({});
+    expect(container.textContent).not.toContain('Zonas de tu Biblioteca');
+    unmount();
+    const onLibraryZonesChange = vi.fn();
+    const chosen = [{ zone: { name: 'Cripta' }, libraryId: 'z1', board: { name: 'Nichos' }, known: true }];
+    mount({ libraryZones: chosen, onLibraryZonesChange });
+    expect(container.textContent).toContain('Cripta · con tablero · ya la conocéis');
+    expect(button('Añadir zonas de mi Biblioteca')).toBeTruthy();
+    act(() => container.querySelector('button[aria-label="Quitar Cripta"]').click());
+    expect(onLibraryZonesChange).toHaveBeenCalledWith([]);
+  });
+});

@@ -19,7 +19,8 @@
 // How a place becomes known:
 //   - somebody is there (travelling, starting there, being carried there):
 //     `revealOccupied` (each member knows the place where they are);
-//   - Duncan (or the local engine) names it in a narration: `mentionedNodes`;
+//   - Duncan (or the local engine) names it in a narration: `mentionedNodes`
+//     (a custom zone, only if a road joins it to a place they know);
 //   - the local engine explores the wild from a neighbouring place:
 //     `explorationFind` (the first unknown neighbour along the road).
 //
@@ -41,7 +42,7 @@
 
 import { isSplit, groupOf, knows, chronicleKey } from './splitParty';
 import { PARTY_COLORS } from './party';
-import { roadNeighbours } from './customZones';
+import { roadNeighbours, isCustomZone } from './customZones';
 
 const fold = text => String(text || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const LEADING_ARTICLE = /^(el|la|los|las|the)\s+/;
@@ -65,12 +66,17 @@ export function occupiedNodeIds(world, party) {
   return [...ids].filter(id => nodes.some(n => n.id === id));
 }
 
-/** The unknown nodes whose name appears in a text (accents and case aside). */
+/**
+ * The unknown nodes whose name appears in a text (accents and case aside). A custom
+ * zone (customZones.js) only when it is on a road from a place the party knows:
+ * naming it is not enough to bring it out of nowhere.
+ */
 export function mentionedNodes(world, text) {
   const folded = fold(text);
   if (!folded) return [];
   return (world?.mapNodes || []).filter(n => {
     if (isKnown(world, n.id)) return false;
+    if (isCustomZone(n) && !roadNeighbours(world, n.id).some(id => isKnown(world, id))) return false;
     const name = fold(n.name).trim().replace(LEADING_ARTICLE, '');
     if (name.length < 4) return false;
     return new RegExp(`(^|[^a-z0-9])${escapeRe(name)}($|[^a-z0-9])`).test(folded);

@@ -28,8 +28,10 @@ import {
 } from '../utils/encounter';
 import { startDraft, springTrapOutside, moveEnemyByDm, preparedFromDraft, placeholderHeroes } from '../utils/dmCombat';
 import { savePrepared, removePrepared } from '../utils/dmPrep';
-import { normalizeCampaignBoards, addCampaignBoard, removeCampaignBoard } from '../utils/customBoard';
-import { addZoneToWorld, isCustomZone } from '../utils/customZones';
+import { normalizeCampaignBoards, addCampaignBoard, removeCampaignBoard, boardOfNode, boardBattlefield, withBoardTraps } from '../utils/customBoard';
+import { isCustomZone } from '../utils/customZones';
+import { importZone } from '../utils/libraryImport';
+import { supabaseSettings, hasStoredSession } from '../online/supabaseClient';
 import { saveCustomEvent, removeCustomEvent } from '../utils/traps';
 import { terrainFor } from '../utils/battlemap';
 import { outOfCombatBlock } from '../utils/combatLock';
@@ -566,6 +568,7 @@ export default function TavernApp({
         playerAction: actionText,
         character: sheet,
         world,
+        zoneBoards: (world.mapNodes || []).filter(n => boardOfNode(n, campaignBoardsRef.current)).map(n => n.id),
         history,
         sceneNote: apart || meeting ? sceneNoteFor(partyFull, actorId, worldState, { meeting }) : '',
         meetingHook: askHook,
@@ -928,9 +931,13 @@ export default function TavernApp({
     // `returnTo`: who was acting before the fight (the acting member follows the turns meanwhile)
     // The battle map: obstacles of the place (its name, description, settlement) or of the creatures' habitat
     const node = currentNode(world);
-    const terrain = terrainFor({ place: node?.name, desc: node?.desc, settlement: node?.settlement, tags: groups.flatMap(g => g.monster?.tags || []) });
-    const battlefield = { terrain, seed: Math.floor(Math.random() * 4294967296) };
-    let next = { ...createEncounter(groups, heroes, combatDie, { surprise, battlefield }), byDuncan, narrated: 0, snapshotId: snapshot.id, returnTo: who0 };
+    // (a custom zone: its own terrain, and its own board when it has one: customZones.js, customBoard.js)
+    const terrain = node?.zone?.terrain || terrainFor({ place: node?.name, desc: node?.desc, settlement: node?.settlement, tags: groups.flatMap(g => g.monster?.tags || []) });
+    const seed = Math.floor(Math.random() * 4294967296);
+    const zoneBoard = boardOfNode(node, campaignBoardsRef.current);
+    const battlefield = (zoneBoard && boardBattlefield(zoneBoard, seed)) || { terrain, seed };
+    const made = createEncounter(groups, heroes, combatDie, { surprise, battlefield });
+    let next = { ...(zoneBoard ? withBoardTraps(made, zoneBoard) : made), byDuncan, narrated: 0, snapshotId: snapshot.id, returnTo: who0 };
     // The attack the player wrote is played before the initiative (asked in the combat view when unclear)
     const attacker = start?.heroAttacks ? heroes.find(h => h.id === actorId) : null;
     const opening = attacker ? detectOpeningStrike(actionText, attacker, next.enemies, { targetId: start.targetId }) : null;
@@ -2198,25 +2205,16 @@ export default function TavernApp({
     saveEvent: saveDmEvent,
     removeEvent: removeDmEvent
   };
-  // Zones and boards of the DM's Library (customZones.js, customBoard.js): copies into the campaign
+  // Zones and boards of the account's Library (customZones.js, customBoard.js): copies into the campaign
+  // (the map offers it only with Supabase and a session saved in this browser)
+  const libraryAvailable = Boolean(supabaseSettings()) && hasStoredSession();
   const libraryTools = {
     addZone: (zone, { libraryId = null, board = null, boardLibraryId = null, known = false } = {}) => {
-      let boards = campaignBoardsRef.current;
-      let boardId = null;
-      if (board) {
-        const copy = addCampaignBoard(boards, board, { libraryId: boardLibraryId });
-        if (!copy.ok) return copy;
-        boards = copy.boards;
-        boardId = copy.board.id;
-      }
-      const res = addZoneToWorld(worldState, zone, { libraryId, boardId });
+      const res = importZone({ world: worldState, boards: campaignBoardsRef.current }, { zone, libraryId, board, boardLibraryId }, { known, party: partyRef.current });
       if (!res.ok) return res;
-      const next = known ? discoverNodes(res.world, [res.node.id], { party: partyRef.current }).world : res.world;
-      setWorld(next);
-      if (boardId) setCampaignBoards(boards);
-      const roads = res.node.links?.length ? ` Camino a: ${res.node.links.map(id => next.mapNodes.find(n => n.id === id)?.name).filter(Boolean).join(', ')}.` : ' Sin caminos a otros lugares de este mundo.';
-      const pending = res.pending.length ? ` Pendiente (no está en este mundo): ${res.pending.join(', ')}.` : '';
-      return { ok: true, text: `«${res.node.name}» está en el mapa${boardId ? ' con su tablero' : ''}.${roads}${pending}` };
+      setWorld(res.world);
+      setCampaignBoards(res.boards);
+      return res;
     },
     copyBoard: (board, libraryId) => {
       const res = addCampaignBoard(campaignBoardsRef.current, board, { libraryId });
@@ -2538,6 +2536,7 @@ export default function TavernApp({
             onAbandonQuest={handleAbandonQuest}
             onQuestSeen={handleQuestSeen}
             onOpenShop={encounter ? null : humanDm && !dmActs ? dmOnly : handleOpenShop}
+            onAddZone={encounter || !libraryAvailable ? null : (item, { known }) => libraryTools.addZone(item.zone, { libraryId: item.libraryId, board: item.board, boardLibraryId: item.boardLibraryId, known })}
           />
         </SideColumn>
 

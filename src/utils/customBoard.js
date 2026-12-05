@@ -29,13 +29,18 @@
 // copy with its own id: editing the Library later does not change it. The
 // campaign never shares it with the players (the hidden traps are the DM's).
 //
-// Light (no bestiary, no combat engine): campaignStorage loads it.
+// A fight of Duncan or of the local engine in a custom zone with a board is played
+// on that board (`boardBattlefield`, `withBoardTraps`): its squares and its hidden
+// traps; Duncan still chooses the creatures.
+//
+// No bestiary: campaignStorage loads it.
 
 import {
   OBSTACLES, DIFFICULT, TERRAINS, inBounds, obstacleAt, difficultAt, tokenAt, normalizeBattleMap,
   connected, squaresForSize, createBattleMap, footprint
 } from './battlemap';
 import { normalizeLayout } from './dmPrep';
+import { placeTrap } from './encounter';
 
 export const BOARD_SIZES = [8, 10, 12, 14, 16];
 export const DEFAULT_BOARD_SIZE = 12;
@@ -250,3 +255,37 @@ export function addCampaignBoard(boards, raw, { libraryId = null, at = Date.now(
 export const removeCampaignBoard = (boards, id) => normalizeCampaignBoards(boards).filter(b => b.id !== id);
 
 export const campaignBoardById = (boards, id) => normalizeCampaignBoards(boards).find(b => b.id === id) || null;
+
+// ---------------------------------------------------------------------------
+// A fight of Duncan (or of the local engine) on a custom board
+// ---------------------------------------------------------------------------
+
+/** The campaign's copy of the board of a custom zone (customZones.js), or null. */
+export const boardOfNode = (node, boards) => (node?.zone?.boardId ? campaignBoardById(boards, node.zone.boardId) : null);
+
+/**
+ * The battlefield of createEncounter for a fight on a custom board: its size and
+ * squares as they are (no squares at random), nobody starting on a hidden trap.
+ * Its creatures are not used: Duncan chooses who fights (only a human DM launches
+ * a board with its own creatures).
+ */
+export function boardBattlefield(raw, seed = null) {
+  const b = normalizeCustomBoard(raw);
+  if (!b) return null;
+  return {
+    terrain: b.terrain,
+    size: b.size,
+    ...(Number.isFinite(seed) ? { seed } : {}),
+    layout: { obstacles: b.board.obstacles, difficult: b.board.difficult, avoid: b.traps.map(t => ({ x: t.x, y: t.y })) }
+  };
+}
+
+/** Hide the board's traps in a fight just made on it (see boardBattlefield). */
+export function withBoardTraps(encounter, raw) {
+  const b = normalizeCustomBoard(raw);
+  if (!b || !encounter?.map) return encounter;
+  return b.traps.reduce((fight, t) => {
+    const res = placeTrap(fight, { x: t.x, y: t.y }, t.trap);
+    return res.ok ? res.encounter : fight;
+  }, encounter);
+}

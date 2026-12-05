@@ -541,11 +541,13 @@ export function connected(map) {
  *           surprise?: 'enemies'|'heroes'|null, size?: number, sizes?: { [uid]: number } }} options
  *   surprise: the side caught off guard; the other one starts SURPRISE_SHIFT rows closer
  *   sizes: squares on a side of each big creature (squaresForSize); 1 if missing
+ *   layout: { obstacles, difficult, avoid? } a board drawn by hand (see mapOnLayout): no squares at random
  * @returns the map (see the top of the file)
  */
-export function createBattleMap({ heroUids = [], enemyUids = [], terrain = 'open', seed = 1, surprise = null, size = MAP_SIZE, sizes = {} } = {}) {
+export function createBattleMap({ heroUids = [], enemyUids = [], terrain = 'open', seed = 1, surprise = null, size = MAP_SIZE, sizes = {}, layout = null } = {}) {
   const rng = seededRng(seed);
   const kind = TERRAINS[terrain] ? terrain : 'open';
+  if (layout) return mapOnLayout({ heroUids, enemyUids, kind, size, surprise, sizes, layout, rng });
   const map = { v: 2, size, terrain: kind, obstacles: [], difficult: [], tokens: {} };
   placeSide(map, enemyUids, 'enemy', surprise === 'heroes' ? SURPRISE_SHIFT : 0, rng, sizes);
   placeSide(map, heroUids, 'hero', surprise === 'enemies' ? SURPRISE_SHIFT : 0, rng, sizes);
@@ -558,6 +560,28 @@ export function createBattleMap({ heroUids = [], enemyUids = [], terrain = 'open
   }
   map.difficult = difficultFor(kind, size, rng, map.obstacles);
   return map;
+}
+
+/**
+ * A fight on a board drawn by hand (a custom board, customBoard.js): its squares as
+ * they are, each side placed at its own edge on the free squares (`layout.avoid`:
+ * squares nobody may start on, such as hidden traps), the surprising side closer as
+ * usual. If the surprise leaves somebody walled in, both sides start at their edges.
+ */
+function mapOnLayout({ heroUids, enemyUids, kind, size, surprise, sizes, layout, rng }) {
+  const inside = c => c && Number.isInteger(c.x) && Number.isInteger(c.y) && c.x >= 0 && c.y >= 0 && c.x < size && c.y < size;
+  const obstacles = (layout.obstacles || []).filter(o => inside(o) && OBSTACLES[o.kind]).map(o => ({ x: o.x, y: o.y, kind: o.kind }));
+  const taken = new Set(obstacles.map(cellKey));
+  const difficult = (layout.difficult || []).filter(d => inside(d) && DIFFICULT[d.kind] && !taken.has(cellKey(d))).map(d => ({ x: d.x, y: d.y, kind: d.kind }));
+  const avoid = (layout.avoid || []).filter(inside).map(c => ({ x: c.x, y: c.y, kind: 'rock' }));
+  const place = shift => {
+    const map = { v: 2, size, terrain: kind, obstacles: [...obstacles, ...avoid], difficult, tokens: {} };
+    placeSide(map, enemyUids, 'enemy', shift === 'heroes' ? SURPRISE_SHIFT : 0, rng, sizes);
+    placeSide(map, heroUids, 'hero', shift === 'enemies' ? SURPRISE_SHIFT : 0, rng, sizes);
+    return { ...map, obstacles };
+  };
+  const map = place(surprise);
+  return surprise && !connected(map) ? place(null) : map;
 }
 
 /**

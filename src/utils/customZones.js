@@ -252,3 +252,46 @@ export function zoneNotes(node) {
   if (node.zone.pending.length) parts.push(`sin camino a: ${node.zone.pending.map(c => c.name).join(', ')} (no están en este mundo)`);
   return parts.filter(Boolean).join(' · ');
 }
+
+// ---------------------------------------------------------------------------
+// What Duncan is told (dmPrompt.js)
+// ---------------------------------------------------------------------------
+
+const knownIn = (world, id) => !Array.isArray(world?.knownNodeIds) || world.knownNodeIds.includes(id);
+const listOf = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}` : names[0] || '');
+const ZONE_DESC_FOR_OTHERS = 220;
+
+/**
+ * The custom zones for Duncan's prompt, or '' when the world has none he may use:
+ * the zone where the scene is (all of it: description, terrain, dangers, roads,
+ * its board) and the other custom zones the party knows (shorter). The unknown
+ * ones are not listed (the road names them as unknown places nearby, as for any
+ * place), and pending connections are not roads: they are never told.
+ * @param world  the world as the scene knows it (memberView)
+ * @param {{ hasBoard?: (node) => boolean }} options  hasBoard: the zone has a custom board in this campaign
+ */
+export function describeZonesForPrompt(world, { hasBoard = () => false } = {}) {
+  const nodes = (world?.mapNodes || []).filter(Boolean);
+  const byId = id => nodes.find(n => n.id === id);
+  const roadNames = node => roadNeighbours(world, node.id).map(id => byId(id)).filter(n => n && knownIn(world, n.id)).map(n => n.name);
+  const hiddenRoads = node => roadNeighbours(world, node.id).filter(id => !knownIn(world, id)).length;
+  const here = nodes.find(n => n.status === 'current' && isCustomZone(n));
+  const others = nodes.filter(n => isCustomZone(n) && n !== here && knownIn(world, n.id));
+  if (!here && !others.length) return '';
+  const lines = ['Lugares creados por el jugador (son parte fija del mundo: respétalos tal cual).'];
+  if (here) {
+    const roads = roadNames(here);
+    const unknown = hiddenRoads(here);
+    lines.push(`- AQUÍ, «${here.name}» (${TERRAINS[here.zone.terrain]?.name.toLowerCase() || 'terreno abierto'}). ${here.desc || 'Sin descripción.'}`);
+    if (here.zone.hazards.length) lines.push(`  Peligros de este lugar: ${here.zone.hazards.join('; ')}. Úsalos cuando la escena lo pida (para una prueba, una amenaza o una pista), sin resolverlos tú: daños y estados siguen las reglas de siempre.`);
+    lines.push(`  Caminos desde aquí: ${roads.length ? listOf(roads) : 'ninguno conocido'}${unknown ? ` (y ${unknown === 1 ? 'otro que el grupo aún no conoce' : `${unknown} que el grupo aún no conoce`})` : ''}. No hay más salidas: no inventes caminos, puertas ni pasadizos a otros lugares del mapa.`);
+    if (hasBoard(here)) lines.push('  Si empieza un combate aquí, el juego lo jugará en el tablero preparado para este lugar: describe a los enemigos encajando en este escenario.');
+  }
+  others.forEach(n => {
+    const desc = n.desc.length > ZONE_DESC_FOR_OTHERS ? `${n.desc.slice(0, ZONE_DESC_FOR_OTHERS - 1).trimEnd()}…` : n.desc;
+    const roads = roadNames(n);
+    lines.push(`- «${n.name}» (${TERRAINS[n.zone.terrain]?.name.toLowerCase() || 'terreno abierto'}${n.zone.hazards.length ? `; peligros: ${n.zone.hazards.join('; ')}` : ''}). ${desc}${roads.length ? ` Se llega desde: ${listOf(roads)}.` : ''}`);
+  });
+  lines.push('No contradigas estas descripciones, no los muevas de sitio ni les cambies el nombre, y no hagas aparecer de la nada lugares creados por el jugador que el grupo aún no conoce.');
+  return lines.join('\n');
+}
