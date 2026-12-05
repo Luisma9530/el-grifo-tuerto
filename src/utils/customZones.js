@@ -252,3 +252,31 @@ export function zoneNotes(node) {
   if (node.zone.pending.length) parts.push(`sin camino a: ${node.zone.pending.map(c => c.name).join(', ')} (no están en este mundo)`);
   return parts.filter(Boolean).join(' · ');
 }
+
+/**
+ * Take a custom zone out of the world (only while nobody of the party is there:
+ * `occupied` are the nodes where somebody is, and the meeting point of a party apart).
+ * Its roads go with it; another custom zone whose own connection led to it gets that
+ * connection back as pending (a road again if the zone comes back). Its board stays
+ * in the campaign (campaign.boards). The fog forgets it.
+ * @returns {{ ok: true, world, node } | { ok: false, error }}
+ */
+export function removeZoneFromWorld(world, nodeId, { occupied = [] } = {}) {
+  const node = (world?.mapNodes || []).find(n => n?.id === nodeId);
+  if (!isCustomZone(node)) return { ok: false, error: 'Ese lugar no es una zona de tu Biblioteca: no se puede quitar.' };
+  if (node.status === 'current' || occupied.includes(nodeId)) return { ok: false, error: `Alguien del grupo está en «${node.name}» o va a reunirse allí: no se puede quitar ahora.` };
+  const back = { type: 'zone', ...(node.zone.libraryId ? { libraryId: node.zone.libraryId } : {}), name: node.name };
+  const mapNodes = world.mapNodes.filter(n => n.id !== nodeId).map(n => {
+    if (!n?.links?.includes(nodeId)) return n;
+    const next = { ...n, links: n.links.filter(id => id !== nodeId) };
+    if (!next.links.length) delete next.links;
+    if (isCustomZone(n)) next.zone = { ...n.zone, pending: [...n.zone.pending, back].slice(0, MAX_CONNECTIONS) };
+    return next;
+  });
+  const next = { ...world, mapNodes };
+  if (Array.isArray(world.knownNodeIds)) next.knownNodeIds = world.knownNodeIds.filter(id => id !== nodeId);
+  if (world.knownBy && typeof world.knownBy === 'object') {
+    next.knownBy = Object.fromEntries(Object.entries(world.knownBy).map(([m, ids]) => [m, (Array.isArray(ids) ? ids : []).filter(id => id !== nodeId)]));
+  }
+  return { ok: true, world: next, node };
+}

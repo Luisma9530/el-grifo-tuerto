@@ -102,3 +102,32 @@ describe('zones in the world', () => {
     expect(resolveZoneLinks(plain)).toBe(plain);
   });
 });
+
+describe('taking a zone out of the world', () => {
+  it('only when nobody is there; its roads go and the zones that led to it wait again', async () => {
+    const { removeZoneFromWorld } = await import('./customZones');
+    const bogZone = { name: 'Ciénaga Negra', connections: [{ type: 'zone', libraryId: 'lib-crypt', name: 'Cripta de los Susurros' }] };
+    const first = addZoneToWorld({ ...world(), knownNodeIds: ['tavern', 'mill'], knownBy: { a: ['tavern'] } }, crypt, { libraryId: 'lib-crypt', boardId: 'board_1', at: 1 });
+    const second = addZoneToWorld(first.world, bogZone, { libraryId: 'lib-bog', at: 2 });
+    const cryptId = first.node.id;
+    const withKnown = { ...second.world, knownNodeIds: [...second.world.knownNodeIds, cryptId], knownBy: { a: ['tavern', cryptId] } };
+    // Somebody there: no
+    expect(removeZoneFromWorld(withKnown, cryptId, { occupied: [cryptId] }).ok).toBe(false);
+    const current = { ...withKnown, mapNodes: withKnown.mapNodes.map(n => ({ ...n, status: n.id === cryptId ? 'current' : n.status === 'current' ? 'discovered' : n.status })) };
+    expect(removeZoneFromWorld(current, cryptId).error).toMatch(/Alguien del grupo/);
+    // Not a custom zone: no
+    expect(removeZoneFromWorld(withKnown, 'mill').ok).toBe(false);
+    const res = removeZoneFromWorld(withKnown, cryptId);
+    expect(res.ok).toBe(true);
+    expect(res.world.mapNodes.some(n => n.id === cryptId)).toBe(false);
+    expect(res.world.knownNodeIds).not.toContain(cryptId);
+    expect(res.world.knownBy.a).toEqual(['tavern']);
+    expect(neighbourIds(res.world, 'mill')).toEqual(['tavern', 'dock']);
+    const bog = res.world.mapNodes.find(n => n.id === second.node.id);
+    expect(bog.links).toBeUndefined();
+    expect(bog.zone.pending).toEqual([{ type: 'zone', libraryId: 'lib-crypt', name: 'Cripta de los Susurros' }]);
+    // It comes back: the road is there again
+    const again = addZoneToWorld(res.world, crypt, { libraryId: 'lib-crypt', at: 3 });
+    expect(again.world.mapNodes.find(n => n.id === bog.id).links).toEqual([again.node.id]);
+  });
+});

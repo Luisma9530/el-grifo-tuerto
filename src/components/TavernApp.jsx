@@ -29,7 +29,7 @@ import {
 import { startDraft, springTrapOutside, moveEnemyByDm, preparedFromDraft, placeholderHeroes } from '../utils/dmCombat';
 import { savePrepared, removePrepared } from '../utils/dmPrep';
 import { normalizeCampaignBoards, addCampaignBoard, removeCampaignBoard } from '../utils/customBoard';
-import { addZoneToWorld, isCustomZone } from '../utils/customZones';
+import { addZoneToWorld, isCustomZone, removeZoneFromWorld } from '../utils/customZones';
 import { saveCustomEvent, removeCustomEvent } from '../utils/traps';
 import { terrainFor } from '../utils/battlemap';
 import { outOfCombatBlock } from '../utils/combatLock';
@@ -64,7 +64,7 @@ import {
 } from '../utils/partyActions';
 import { makeRecruitOffer, departingMember, withoutOfferChoices } from '../utils/recruit';
 import {
-  initFog, revealOccupied, discoverNodes, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers, visibleMarkers,
+  initFog, revealOccupied, discoverNodes, occupiedNodeIds, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers, visibleMarkers,
   memberView, shareKnowledge, newAcquaintances
 } from '../utils/mapFog';
 import {
@@ -2222,6 +2222,13 @@ export default function TavernApp({
       const res = addCampaignBoard(campaignBoardsRef.current, board, { libraryId });
       if (res.ok) setCampaignBoards(res.boards);
       return res;
+    },
+    // Only while nobody of the party is there (nor meets there); its board stays in the campaign
+    removeZone: nodeId => {
+      const occupied = [...occupiedNodeIds(worldState, partyRef.current), ...(partyRef.current.split?.meetingNodeId ? [partyRef.current.split.meetingNodeId] : [])];
+      const res = removeZoneFromWorld(worldState, nodeId, { occupied });
+      if (res.ok) setWorld(res.world);
+      return res.ok ? { ok: true, text: `«${res.node.name}» ya no está en el mapa.` } : res;
     },
     launchBoard: board => { setIsDmPrepOpen(false); openDmSetup('play', null, board); },
     removeBoard: id => setCampaignBoards(list => removeCampaignBoard(list, id))
