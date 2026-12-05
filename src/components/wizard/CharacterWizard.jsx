@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Shuffle, Swords, X } from 'lucide-react';
+import React, { Suspense, lazy, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, BookMarked, Check, Shuffle, Swords, X } from 'lucide-react';
 import {
   emptyDraft, sanitizeDraft, stepIssues, buildCharacter, randomDraft, finalScores,
   getClass, getBackground, getSpecies, abilityModifier, formatModifier, computeArmorClass, computeMaxHp
@@ -11,6 +11,10 @@ import {
   StepClass, StepBackground, StepSpecies, StepAbilities, StepSkills, StepIdentity, StepSummary
 } from './WizardSteps';
 import StepSpells from './StepSpells';
+
+// The account's Library (templates): loaded only when used
+const TemplatePickerDialog = lazy(() => import('../library/WizardLibrary').then(m => ({ default: m.TemplatePickerDialog })));
+const SaveTemplateBox = lazy(() => import('../library/WizardLibrary').then(m => ({ default: m.SaveTemplateBox })));
 
 const ALL_STEPS = [
   { id: 'class', label: 'Clase', Component: StepClass },
@@ -87,6 +91,8 @@ export default function CharacterWizard({ world, onComplete, onCancel, completeL
   const [draft, setDraft] = useState(emptyDraft);
   const [stepId, setStepId] = useState('class');
   const [showIssues, setShowIssues] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState(null);
   const scrollRef = useRef(null);
 
   // The spells step only exists for heroes with magic to choose
@@ -111,7 +117,7 @@ export default function CharacterWizard({ world, onComplete, onCancel, completeL
   const handleCancel = () => {
     if (!hasProgress || window.confirm('¿Salir de la creación de personaje? Perderás lo que llevas hecho.')) onCancel();
   };
-  useEscapeKey(true, handleCancel);
+  useEscapeKey(!picking, handleCancel);
 
   const update = patch => setDraft(current => {
     const next = { ...current, ...patch };
@@ -134,14 +140,29 @@ export default function CharacterWizard({ world, onComplete, onCancel, completeL
       setShowIssues(true);
       return;
     }
+    setTemplateNotice(null);
     if (isSummary) onComplete(character, draft);
     else goTo(steps[stepIndex + 1].id);
+  };
+
+  // A template fills the wizard: the player reviews it and confirms (nothing is created yet)
+  const handleTemplate = (templateDraft, row) => {
+    if (hasProgress && !window.confirm(`¿Usar la plantilla «${row.name}»? Sustituirá lo que has elegido hasta ahora.`)) return;
+    setPicking(false);
+    const next = sanitizeDraft(templateDraft);
+    setDraft(next);
+    const pending = Object.entries(stepIssues(next)).find(([, list]) => list.length > 0);
+    setTemplateNotice(pending
+      ? `Plantilla «${row.name}» cargada. Falta algo por elegir: revísalo antes de continuar.`
+      : `Plantilla «${row.name}» cargada. Revisa el resumen y confirma.`);
+    goTo(pending ? pending[0] : 'summary');
   };
 
   const handleRandom = () => {
     const hasChoices = draft.classId || draft.backgroundId || draft.speciesId;
     if (hasChoices && !window.confirm('¿Generar un héroe al azar? Sustituirá lo que has elegido hasta ahora.')) return;
     setDraft(randomDraft());
+    setTemplateNotice(null);
     goTo('summary');
   };
 
@@ -159,6 +180,16 @@ export default function CharacterWizard({ world, onComplete, onCancel, completeL
             <h2 id="wizard-title" className="font-cinzel text-lg sm:text-xl font-bold text-stone-100">Crea tu héroe</h2>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPicking(true)}
+              className="px-3 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 border border-violet-800/60 text-xs text-stone-200 flex items-center gap-1.5"
+              title="Usar una plantilla de mi Biblioteca: rellena el creador para revisarlo y confirmarlo"
+              aria-label="Usar una plantilla de mi Biblioteca"
+            >
+              <BookMarked className="w-3.5 h-3.5 text-violet-400" />
+              <span className="hidden sm:inline">Mi Biblioteca</span>
+            </button>
             <button
               type="button"
               onClick={handleRandom}
@@ -218,6 +249,14 @@ export default function CharacterWizard({ world, onComplete, onCancel, completeL
       <div className="flex-1 flex min-h-0">
         <main ref={scrollRef} className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-8 py-6">
           <div className="max-w-4xl mx-auto">
+            {templateNotice && (
+              <p className="mb-4 text-xs text-violet-200 bg-violet-950/40 border border-violet-800/50 rounded-lg px-3 py-2" role="status">{templateNotice}</p>
+            )}
+            {isSummary && character && (
+              <div className="mb-4">
+                <Suspense fallback={null}><SaveTemplateBox draft={draft} /></Suspense>
+              </div>
+            )}
             {isSummary
               ? character && <StepSummary character={character} world={world} />
               : <step.Component draft={draft} update={update} />}
@@ -225,6 +264,12 @@ export default function CharacterWizard({ world, onComplete, onCancel, completeL
         </main>
         {!isSummary && <Preview draft={draft} />}
       </div>
+
+      {picking && (
+        <Suspense fallback={null}>
+          <TemplatePickerDialog onPick={handleTemplate} onClose={() => setPicking(false)} />
+        </Suspense>
+      )}
 
       {/* Footer */}
       <footer className="shrink-0 border-t border-amber-950/60 bg-[#120f18] px-4 sm:px-6 py-3">
