@@ -7,6 +7,7 @@ import { activeEnemies, isPlayerTurn, escapableCondition, escapeBonus, currentHe
 import { rangeCells, describeArea, needsAim } from '../../utils/battleAreas';
 import { positionOf } from '../../utils/battlemap';
 import BattleMap from './BattleMap';
+import { withoutHiddenTraps } from '../../utils/dmFightView';
 import { speedZeroReason, conditionName } from '../../utils/conditions';
 import ConditionBadges from './ConditionBadges';
 import { normalizeEquipment, fleeDC } from '../../utils/equipment';
@@ -277,7 +278,7 @@ export default function CombatView({ encounter, heroes: heroesIn = null, charact
   // The pieces of the screen; `wide` puts them side by side (see the layout below)
   const boardBlock = hasMap ? (
     <BattleMap
-      encounter={encounter}
+      encounter={dmPanel ? encounter : withoutHiddenTraps(encounter)}
       heroes={heroes}
       choices={choices}
       turnUid={over || !isPlayerTurn(encounter) ? null : turnUid}

@@ -29,3 +29,13 @@ export function publicFight(fight) {
     log: (fight.log || []).map(e => (e.kind === 'enemyHeal' ? { ...e, text: String(e.text).replace(/\s*\(\d+\/\d+\)/, '') } : e))
   };
 }
+
+/**
+ * A fight with its hidden traps out of sight (a sprung one stays): what the
+ * players of any fight see. With Duncan, the traps of a custom board
+ * (customBoard.js) are hidden like those of a human DM.
+ */
+export function withoutHiddenTraps(fight) {
+  if (!fight || typeof fight !== 'object' || !(fight.traps || []).some(t => !t?.sprung)) return fight;
+  return { ...fight, traps: fight.traps.filter(t => t?.sprung) };
+}

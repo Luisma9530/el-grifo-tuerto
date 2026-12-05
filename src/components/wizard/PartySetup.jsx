@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Shuffle, Swords, Trash2, Users, X, MapPin, Compass, Loader2 } from 'lucide-react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { Plus, Shuffle, Swords, Trash2, Users, X, MapPin, Compass, Loader2, BookMarked } from 'lucide-react';
 import { PRESET_CHARACTERS } from '../../data/gameData';
 import { buildCharacter, randomDraft } from '../../utils/characterBuilder';
 import { MAX_PARTY } from '../../utils/party';
@@ -7,6 +7,10 @@ import { formatCoins } from '../../utils/items';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { worldZones, zonesFor, suggestZones, fitLabel, generateZonesWithAI, START_MODES } from '../../utils/origins';
 import { getStoredGeminiKeys } from '../../utils/geminiKeys';
+import { importZones } from '../../utils/libraryImport';
+
+// Only when the player opens it (the account, the Library)
+const ZonePickerDialog = lazy(() => import('../library/ZonePickerDialog'));
 
 /**
  * The party of a new campaign: one to four characters, made with the creation
@@ -17,8 +21,12 @@ import { getStoredGeminiKeys } from '../../utils/geminiKeys';
  * their background and species (see origins.js) and the player may pick another
  * one. A forged world without zones gets them from Duncan (with the AI) or from
  * a generic template.
+ *
+ * Zones of the account's Library (optional, utils/libraryImport.js): `libraryZones` are the
+ * ones chosen ([{ zone, libraryId, board, boardLibraryId, known }]); they go into the world
+ * when the campaign starts (App.handlePartyReady).
  * @param {{ world, members: object[], onAddWithWizard, onChange(members),
- *   onStart(members, { mode, zones, choices }), onCancel }} props
+ *   onStart(members, { mode, zones, choices }), onCancel, libraryZones?, onLibraryZonesChange? }} props
  */
 const START_OPTIONS = world => [
   { id: START_MODES.together, icon: Users, title: 'Empezar juntos', text: `Todo el grupo empieza en ${world.initialLocation || 'la taberna'}, como siempre.` },
@@ -52,7 +60,15 @@ const EMPTY_START = { mode: START_MODES.together, picked: {}, aiZones: null };
  * parent. This window closes while the creation wizard is open: without them, the choice
  * would be lost each time a character is added with the wizard (everyone back to «juntos»).
  */
-export default function PartySetup({ world, members, onAddWithWizard, onChange, onStart, onCancel, start = null, onStartChange = null }) {
+export default function PartySetup({ world, members, onAddWithWizard, onChange, onStart, onCancel, start = null, onStartChange = null, libraryZones = [], onLibraryZonesChange = null }) {
+  const [pickingZones, setPickingZones] = useState(false);
+  // A zone of the Library joins the list if it would fit in this world (same checks as when it starts)
+  const chooseZone = (item, { known }) => {
+    const trial = importZones({ world, boards: [] }, [...libraryZones, item]);
+    if (trial.errors.length) return { ok: false, error: trial.errors[trial.errors.length - 1] };
+    onLibraryZonesChange([...libraryZones, { ...item, known }]);
+    return { ok: true, text: `«${item.zone.name}» se añadirá al mundo al empezar.` };
+  };
   const [presetId, setPresetId] = useState('');
   const [ownStart, setOwnStart] = useState(EMPTY_START);
   const { mode, picked, aiZones } = { ...EMPTY_START, ...(start || ownStart) };
@@ -215,6 +231,32 @@ export default function PartySetup({ world, members, onAddWithWizard, onChange, 
                 </label>
               </div>
             </div>
+          )}
+
+          {onLibraryZonesChange && (
+            <div className="p-4 rounded-xl bg-stone-900/50 border border-stone-800 space-y-2">
+              <p className="text-[11px] font-mono uppercase tracking-wider text-stone-400">Zonas de tu Biblioteca (opcional)</p>
+              {libraryZones.length > 0 && (
+                <ul className="space-y-1">
+                  {libraryZones.map((z, i) => (
+                    <li key={z.libraryId || i} className="flex items-center gap-2 text-xs text-stone-200">
+                      <MapPin className="w-3.5 h-3.5 text-violet-300" />
+                      <span className="flex-1 min-w-0 truncate">{z.zone.name}{z.board ? ' · con tablero' : ''}{z.known ? ' · ya la conocéis' : ''}</span>
+                      <button type="button" onClick={() => onLibraryZonesChange(libraryZones.filter((_, j) => j !== i))} className="p-1 text-stone-500 hover:text-red-300" aria-label={`Quitar ${z.zone.name}`}><Trash2 className="w-3.5 h-3.5" /></button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <button type="button" onClick={() => setPickingZones(true)} className="px-3 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 border border-violet-800/60 text-xs text-violet-100 flex items-center gap-1.5">
+                <BookMarked className="w-3.5 h-3.5 text-violet-300" /> Añadir zonas de mi Biblioteca
+              </button>
+            </div>
+          )}
+          {pickingZones && (
+            <Suspense fallback={null}>
+              <ZonePickerDialog onPick={chooseZone} onClose={() => setPickingZones(false)} chosenIds={libraryZones.map(z => z.libraryId)}
+                note="Lugares tuyos para este mundo: Duncan los conocerá tal como los describiste. Se añaden al empezar; cada campaña se queda con su copia." />
+            </Suspense>
           )}
 
           {members.length > 1 && !origins && (

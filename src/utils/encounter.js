@@ -249,7 +249,7 @@ function buildEnemies(groups, existing = []) {
  *            the passive Perception of each creature of the other side
  *   opening: { heroUid, suggest?, needs? } the hero who started the fight with an
  *     attack: that attack is played before the initiative (see openingAction)
- *   battlefield: { terrain, seed?, size? } the fight is played on a battle map (battlemap.js):
+ *   battlefield: { terrain, seed?, size?, layout? } the fight is played on a battle map (battlemap.js):
  *     terrain from terrainFor(); the same seed gives the same board. Without it, no map.
  * @returns the encounter state (a hero's turn, or the enemies act first:
  *          call `runEnemyTurns` right after to let them act until a hero's turn;
@@ -314,6 +314,7 @@ export function createEncounter(groups, party, rollDie, { surprise = null, openi
       enemyUids: enemies.map(e => e.uid),
       terrain: battlefield.terrain,
       ...(Number.isInteger(battlefield.size) ? { size: battlefield.size } : {}),
+      ...(battlefield.layout ? { layout: battlefield.layout } : {}),
       seed: Number.isFinite(battlefield.seed) ? battlefield.seed : hashSeed([...heroes.map(heroUid), ...enemies.map(e => e.uid)].join('|')),
       surprise: caught.uids.length ? caught.side : null,
       sizes: sizesOf(enemies)

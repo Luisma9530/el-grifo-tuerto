@@ -183,8 +183,22 @@ export default function App() {
     const party = apart ? apart.party : createParty(list);
     const character = list[0];
     const names = list.map(m => m.name);
+    // Zones of the player's Library (copies, with their boards: utils/libraryImport.js)
+    const chosenZones = pendingCampaign.libraryZones || [];
+    let startWorld = apart ? apart.world : world;
+    let boards = [];
+    if (chosenZones.length) {
+      const { importZones } = await import('./utils/libraryImport');
+      chosenZones.forEach(item => {
+        const texts = apart ? apart.messages.map(m => m.text) : [startWorld.initialStory];
+        const res = importZones({ world: startWorld, boards }, [item], { known: Boolean(item.known), party, texts });
+        startWorld = res.world;
+        boards = res.boards;
+      });
+    }
     const newCamp = createNewCampaign({
-      world: apart ? apart.world : world,
+      world: startWorld,
+      boards,
       party,
       ...(apart ? { messages: apart.messages, suggestedActions: apart.suggestedActions } : {}),
       title: title.trim() || `${names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names.at(-1)}` : character.name} — ${world.name}`
@@ -455,6 +469,8 @@ export default function App() {
               onCancel={() => setPendingCampaign(null)}
               start={pendingCampaign.start || null}
               onStartChange={patch => setPendingCampaign(prev => ({ ...prev, start: { ...(prev.start || {}), ...patch } }))}
+              libraryZones={pendingCampaign.libraryZones || []}
+              onLibraryZonesChange={supabaseSettings() && hasStoredSession() ? libraryZones => setPendingCampaign(prev => ({ ...prev, libraryZones })) : null}
             />
           )}
         </Suspense>

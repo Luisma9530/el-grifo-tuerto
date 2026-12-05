@@ -1,10 +1,13 @@
-import React, { useState, Suspense } from 'react';
-import { Store, Map as MapIcon, Flag, ScrollText } from 'lucide-react';
+import React, { useState, Suspense, lazy } from 'react';
+import { Store, Map as MapIcon, Flag, ScrollText, BookMarked } from 'lucide-react';
 import { QuestJournal } from './lazyParts';
 import { currentNode, shopsAt, SHOP_TYPES } from '../../utils/shops';
 import { unseenQuestCount } from '../../utils/quests';
 import { canTravelTo, isKnown } from '../../utils/mapFog';
-import { roadPairs } from '../../utils/customZones';
+import { roadPairs, isCustomZone } from '../../utils/customZones';
+
+// Only when the player opens it (the account, the Library)
+const ZonePickerDialog = lazy(() => import('../library/ZonePickerDialog'));
 
 const UNKNOWN_NAME = 'Lugar desconocido';
 
@@ -39,8 +42,16 @@ function MemberToken({ member }) {
 export default function WorldMapPanel({
   world, onTravelToNode, summary = '', events = [], onOpenShop, shopsLocked = null,
   quests = [], onAbandonQuest = () => {}, onQuestSeen = () => {},
-  members = [], meetingNodeId = null, travelLocked = null, unknownToPlayers = null
+  members = [], meetingNodeId = null, travelLocked = null, unknownToPlayers = null,
+  // Add a zone of the account's Library to this world (utils/libraryImport.js): (item, { known }) → { ok, text?, error? }; null: not here
+  onAddZone = null,
+  // Take one of them out (only while nobody of the party is there): (nodeId) → { ok, text?, error? }; null: not here
+  onRemoveZone = null
 }) {
+  const [pickingZone, setPickingZone] = useState(false);
+  const [removing, setRemoving] = useState(null);
+  const [zoneNote, setZoneNote] = useState(null);
+  const ownZones = onRemoveZone ? world.mapNodes.filter(isCustomZone) : [];
   const hiddenFromPlayers = node => Boolean(unknownToPlayers?.includes(node.id));
   const [tab, setTab] = useState('map'); // 'map' | 'quests' | 'diary'
   const travel = node => {
@@ -115,6 +126,36 @@ export default function WorldMapPanel({
             </div>
             {shopsLocked && <p className="mt-1.5 text-[10px] text-amber-300/80">{shopsLocked}</p>}
           </div>
+        )}
+
+        {onAddZone && (
+          <button type="button" onClick={() => setPickingZone(true)} className="w-full px-2.5 py-1.5 rounded-xl bg-[#17131f] hover:bg-violet-950/40 border border-violet-900/40 text-violet-200 text-[11px] font-semibold flex items-center justify-center gap-1.5">
+            <BookMarked className="w-3.5 h-3.5" /> Añadir una zona de mi Biblioteca
+          </button>
+        )}
+        {ownZones.length > 0 && (
+          <ul className="space-y-1" aria-label="Tus zonas en este mundo">
+            {ownZones.map(n => (
+              <li key={n.id} className="flex items-center gap-1.5 text-[11px] text-stone-300">
+                <span className="flex-1 min-w-0 truncate">🗺️ {n.name}</span>
+                {removing === n.id ? (
+                  <>
+                    <button type="button" onClick={() => { const res = onRemoveZone(n.id); setRemoving(null); setZoneNote(res.ok ? { ok: true, text: res.text } : { ok: false, text: res.error }); }} className="px-1.5 py-0.5 rounded border border-red-700 text-red-200">Sí, quitarla</button>
+                    <button type="button" onClick={() => setRemoving(null)} className="px-1.5 py-0.5 rounded border border-stone-700 text-stone-300">No</button>
+                  </>
+                ) : (
+                  <button type="button" onClick={() => { setRemoving(n.id); setZoneNote(null); }} className="px-1.5 py-0.5 rounded border border-stone-800 text-stone-400 hover:text-red-300" title="Quitarla del mapa (su tablero se queda en la campaña)" aria-label={`Quitar ${n.name} del mundo`}>Quitar</button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {zoneNote && <p className={`text-[11px] ${zoneNote.ok ? 'text-emerald-300' : 'text-red-300'}`} role="status">{zoneNote.text}</p>}
+        {pickingZone && onAddZone && (
+          <Suspense fallback={null}>
+            <ZonePickerDialog onPick={onAddZone} onClose={() => setPickingZone(false)}
+              chosenIds={world.mapNodes.filter(isCustomZone).map(n => n.zone.libraryId).filter(Boolean)} />
+          </Suspense>
         )}
 
         {/* Dynamic Parchment Visual Map */}

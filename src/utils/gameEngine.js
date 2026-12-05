@@ -95,13 +95,15 @@ export async function generateDMResponse({
   // who resists) comes from Duncan or the local table, and the game rolls it here.
   // `getMonster(id)`: the bestiary, for checks against a creature of it.
   // `contextText`: the last lines of the chronicle (what the player is trying)
-  checkIntent = null, getMonster = null, contextText = ''
+  checkIntent = null, getMonster = null, contextText = '',
+  // The custom zones with a custom board in this campaign (ids): Duncan is told a fight there uses it
+  zoneBoards = []
 }) {
   const reply = await dmResponse({
     playerAction, character, world, history, apiKey, apiKeys, playerRoll, spellCast, rest, effectsApplied, weaponAttack,
     summary, events, requestSummary, bestiary, combatResult, allowShop, shopsHere, shopTypesHere, loot, quests, here,
     companions, partySize, partyNames, allowRecruit, allowDeparture, lastWasAmbush, sceneNote, meetingHook, meeting,
-    onQuotaWait, ...(quotaSleep ? { quotaSleep } : {}), checkIntent, getMonster, contextText
+    onQuotaWait, ...(quotaSleep ? { quotaSleep } : {}), checkIntent, getMonster, contextText, zoneBoards
   });
   // A reason to go to the meeting point: Duncan's, or the local engine's when it is due
   // (never in the reply that starts a fight or closes one)
@@ -119,7 +121,7 @@ async function dmResponse({
   allowShop = false, shopsHere = '', shopTypesHere = [], loot = null, quests = [], here = null,
   companions = '', partySize = 1, partyNames = [], allowRecruit = false, allowDeparture = false,
   lastWasAmbush = false, sceneNote = '', meetingHook = null, meeting = null,
-  onQuotaWait = null, quotaSleep = sleep, checkIntent = null, getMonster = null, contextText = ''
+  onQuotaWait = null, quotaSleep = sleep, checkIntent = null, getMonster = null, contextText = '', zoneBoards = []
 }) {
   // Rests, finished fights and spells without an attack or a saving throw involve no d20 at all
   const needsNoRoll = Boolean(rest) || Boolean(weaponAttack) || Boolean(combatResult)
@@ -174,7 +176,7 @@ async function dmResponse({
           playerAction, character, world, history, d20, playerRoll, spellCast, rest, effectsApplied,
           weaponAttack, summary, events, requestSummary, bestiary, combatResult, allowShop, shopsHere,
           quests: describeQuestsForPrompt(quests), companions, partySize, allowRecruit, allowDeparture,
-          sceneNote, meetingPlace: meetingHook?.place || '', checkIntent: intent
+          sceneNote, meetingPlace: meetingHook?.place || '', checkIntent: intent, zoneBoards
         });
 
         if (reply.ok) {

@@ -5,7 +5,7 @@
 // Only the fields listed here are sent: the Gemini keys are not part of the game
 // state and never get in (security.js checks it again before sending).
 
-import { publicFight } from '../utils/dmFightView';
+import { publicFight, withoutHiddenTraps } from '../utils/dmFightView';
 import { fogForPlayers } from '../utils/mapFog';
 
 export const MAX_CHRONICLE = 50;
@@ -80,8 +80,9 @@ export const publicRoom = room => ({
  *   decided (publicAsks of dmRolls.js); only the known fields are copied again here
  */
 export function buildSections(game) {
-  // With a human DM the players never see the creatures' hit points nor the hidden traps (dmCombat.js)
-  const seen = fight => (game.humanDm ? publicFight(fight) : fight);
+  // With a human DM the players never see the creatures' hit points nor the hidden traps (dmCombat.js);
+  // with Duncan, the hidden traps of a custom board stay hidden too (customBoard.js)
+  const seen = fight => (game.humanDm ? publicFight(fight) : withoutHiddenTraps(fight));
   const trimFight = fight => (fight ? seen({ ...fight, log: (fight.log || []).slice(-MAX_COMBAT_LOG) }) : null);
   const encounter = trimFight(game.encounter);
   // The fights of the groups apart, one per group ({ [groupId]: encounter })

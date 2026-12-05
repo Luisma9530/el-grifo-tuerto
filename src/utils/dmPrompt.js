@@ -16,6 +16,7 @@ import { SURPRISE_REPLY_SIDES } from './surprise';
 import { cleanMeetingHook } from './origins';
 import { HOOK_KINDS } from './splitParty';
 import { neighbourIds, isKnown } from './mapFog';
+import { describeZonesForPrompt } from './customZones';
 import { CHECK_NAMES, NPC_PROFILE_IDS, NPC_PROFILES, DC_SCALE, cleanCheckRequest } from './checks';
 
 /** Limb ids and states in the reply (Spanish, as the model writes them) -> sheet values. */
@@ -399,13 +400,14 @@ function checkRules({ name, checkIntent, bestiary }) {
  * @param {string} [params.sceneNote]    the party is apart: who is in this scene, who is elsewhere, a meeting (see splitParty.js)
  * @param {string} [params.meetingPlace] the model may give this scene a reason ("reunion") to go to this place
  * @param {object} [params.checkIntent]  { skillId, ability, label }: the player asked for this check from the sheet
+ * @param {string[]} [params.zoneBoards]  ids of the custom zones (customZones.js) that have a custom board in this campaign
  */
 export function buildDMPrompt({
   playerAction, character, world, history, d20, playerRoll = null, structured = true,
   spellCast = null, rest = null, effectsApplied = false, weaponAttack = null,
   summary = '', events = [], requestSummary = false, bestiary = null, combatResult = null,
   allowShop = false, shopsHere = '', quests = '', companions = '', partySize = 1,
-  allowRecruit = false, allowDeparture = false, sceneNote = '', meetingPlace = '', checkIntent = null
+  allowRecruit = false, allowDeparture = false, sceneNote = '', meetingPlace = '', checkIntent = null, zoneBoards = []
 }) {
   const name = character.name || 'Aventurero';
   const group = partySize > 1;
@@ -415,6 +417,8 @@ export function buildDMPrompt({
   const hereId = world.mapNodes?.find(n => n.status === 'current')?.id;
   const unknownNear = hereId ? neighbourIds(world, hereId).filter(id => !isKnown(world, id)).map(id => world.mapNodes.find(n => n.id === id)?.name).filter(Boolean) : [];
   const inventory = (character.inventory || []).map(i => i.name).filter(Boolean).join(', ');
+  // The places the player made (custom zones of the Library): fixed facts of the world
+  const zones = describeZonesForPrompt(world, { hasBoard: node => zoneBoards.includes(node.id) });
 
   const enemySave = spellCast && !spellCast.attack && spellCast.spell.kind === 'save';
   // The game already rolled the target's saving throw (with its own sheet when known)
@@ -477,7 +481,9 @@ Lo que cuentes en la narración debe coincidir con "danio", "curacion" y "oro".`
 Mantén la respuesta en español, entre 1 y 3 párrafos breves.`;
 
   return `Eres "Maese Duncan", el veterano, tosco, ingenioso y carismático tabernero tuerto y Dungeon Master de la taberna "El Grifo Tuerto".
-Estás dirigiendo una partida de rol estilo D&D 5e en el mundo: "${world.name}" (${world.genre || 'fantasía'}).${location ? `\nUbicación actual: ${location}.` : ''}${unknownNear.length ? `\nLugares cercanos que el grupo aún no conoce: ${unknownNear.join(', ')}. No los nombres porque sí; si exploran los alrededores o alguien les habla de ellos, llámalos con ese nombre exacto y el juego los marcará en su mapa.` : ''}
+Estás dirigiendo una partida de rol estilo D&D 5e en el mundo: "${world.name}" (${world.genre || 'fantasía'}).${location ? `\nUbicación actual: ${location}.` : ''}${unknownNear.length ? `\nLugares cercanos que el grupo aún no conoce: ${unknownNear.join(', ')}. No los nombres porque sí; si exploran los alrededores o alguien les habla de ellos, llámalos con ese nombre exacto y el juego los marcará en su mapa.` : ''}${zones ? `
+
+${zones}` : ''}
 
 ${group ? `El jugador controla a un grupo de ${partySize} personajes. Actúa ahora: ${name}. Sus compañeros: ${companions}.
 Narra para todo el grupo, pero esta acción la hace ${name}. Por defecto "danio", "curacion", "condiciones" y "extremidades" se aplican solo a ${name}; si la escena alcanza a otros (una trampa, una explosión, un derrumbe, un veneno en la comida, una bendición para todos), di a quién con "afectadosDanio" y "afectadosCuracion" (y "afectados" dentro de cada cambio de "condiciones" o "extremidades"): una lista de nombres del grupo o ["todos"]. Cada afectado recibe la cantidad completa de "danio" o "curacion". El oro es común del grupo.
