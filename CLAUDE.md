@@ -41,7 +41,8 @@ Los componentes React solo llaman a esas funciones. `src/data` son tablas del SR
 | Pantalla de juego (orquestador) | `components/GameScreen.jsx` (migra la partida) → `components/TavernApp.jsx` (todo el estado y los handlers) → `components/game/GameLayout.jsx` |
 | Estado de partida y guardado | `utils/campaignStorage.js` (`migrateCampaign`, guardar, exportar/importar JSON), `utils/campaignIndex.js` (lectura ligera para la portada), `utils/backupReminder.js`, `utils/saveSlots.js` |
 | Cuenta y partidas en la nube | `online/supabaseClient.js` (cliente único y perezoso, compartido con las salas), `cloud/cloudAccount.js` (sesión: enlace mágico, contraseña, Google), `cloud/cloudSaves.js` (tabla, hash del contenido, `resolveSync`, enlaces `tavern_cloud_links`), `cloud/autoSync.js` (sube sola la partida ya enlazada), `cloud/useCloudSaves.js`, UI `components/cloud/CloudSaves.jsx` dentro de `CampaignsModal.jsx`; SQL en `supabase/migrations/` |
-| Biblioteca de la cuenta | `library/library.js` (tabla `library_items`, `LIBRARY_KINDS`: hoy `character`; zonas, tableros, aventuras y criaturas serán tipos nuevos; `LIBRARY_LIMIT`), `library/characterTemplate.js` (plantilla = borrador del creador con versión, `draftFromTemplate` valida y migra), `library/useLibrary.js`, UI `components/library/LibraryModal.jsx` (desde la cuenta en `CloudSaves`) y `WizardLibrary.jsx` (usar y guardar en `CharacterWizard`); SQL en `supabase/migrations/20261205000000_library_items.sql` |
+| Biblioteca de la cuenta | `library/library.js` (tabla `library_items`, `LIBRARY_KINDS`: `character`, `zone` y `board`; zonas y tableros son `editable` con `updateLibraryItem`; aventuras y criaturas serán tipos nuevos; `LIBRARY_LIMIT`), `library/characterTemplate.js` (plantilla = borrador del creador con versión, `draftFromTemplate` valida y migra), `library/zoneTemplate.js`, `library/boardTemplate.js`, `library/useLibrary.js`, UI `components/library/LibraryModal.jsx` (pestañas Personajes/Zonas/Tableros; desde la cuenta en `CloudSaves`), `ZoneEditor.jsx` y `WizardLibrary.jsx` (usar y guardar en `CharacterWizard`); SQL en `supabase/migrations/20261205000000_library_items.sql` y `20261206000000_library_zones_boards.sql` |
+| Zonas y tableros propios | `utils/customZones.js` (zona de la Biblioteca → nodo del mundo con `node.zone` y `node.links`; `roadPairs`/`roadNeighbours` = caminos; conexiones pendientes), `utils/customBoard.js` (tablero propio: tamaño `BOARD_SIZES`, pincel `paintCell` con los obstáculos y terrenos de `battlemap.js`, `boardProblem`; copias en `campaign.boards`), `draftFromBoard` en `dmPrepLaunch.js`, editor = `DmFightSetup` con `mode='board'`, DM: pestaña «Biblioteca» de `DmPrepModal` y el selector «Tablero» de `DmFightSetup` |
 | Duncan: prompt y respuesta | `utils/dmPrompt.js` (`buildDMPrompt`, `dmResponseSchema`, `parseDMReply`, limpiadores `clean*`), `utils/campaignMemory.js` (resumen corto en vez de la crónica entera) |
 | Duncan: llamada y turno | `utils/gameEngine.js` (`generateDMResponse`: decide IA o motor local, tiradas, emboscadas, tiendas) |
 | Cliente Gemini y fallback | `utils/geminiClient.js` (`GEMINI_MODELS = flash-latest → flash-lite-latest`; si un modelo da 503/cuota pasa al otro y recuerda el preferido un rato), `utils/geminiKeys.js` (claves en `localStorage` `tavern_gemini_keys`, rotación), `utils/sceneKeys.js` (qué claves usa cada escena online) |
@@ -190,6 +191,17 @@ Los números de línea son orientativos: confírmalos con grep.
   tira los dados y construye la ficha sin oro; en solitario se conservan las tiradas de la plantilla. Al cargar se valida y migra
   (`draftFromTemplate`); una plantilla de una versión más nueva se rechaza. Tabla `library_items` con RLS, `user_id` lo pone la
   base de datos, 64 KB por fila, 50 por tipo y cuenta (`LIBRARY_LIMIT`), nunca claves de Gemini (`containsSecret`).
+- **Zonas y tableros de la Biblioteca:** una zona es nombre, descripción, terreno (`TERRAINS` del tablero), peligros, conexiones
+  (a otra zona de la Biblioteca o a un lugar de un mundo, por nombre) y quizá un tablero propio. Un tablero se dibuja casilla a
+  casilla solo con los obstáculos y terrenos difíciles que ya existen (uno por casilla; nunca un obstáculo sobre una criatura o
+  una trampa), tamaño 8-16, con criaturas, trampas ocultas y las que lleva el DM (o sin criaturas), y solo se guarda si nadie queda
+  encerrado. Los héroes empiezan abajo y salen por cualquier borde, como siempre. En una campaña todo es una COPIA
+  (`campaign.boards`, nodos con `zone`): cambiar la Biblioteca no cambia la campaña. Una zona añadida no entra en la cadena de
+  caminos del mundo: sus caminos son sus `links` (en los dos sentidos); una conexión a algo que no está en ese mundo queda
+  pendiente (sin camino, no se inventa) y se convierte en camino sola si ese lugar o zona se añade después. El nombre no puede
+  repetir el de otro lugar. Los jugadores de un DM humano solo ven nombre y descripción (`fogForPlayers` quita `zone`).
+  El DM añade zonas («ya la conocen» o desconocida) y copia tableros desde «Preparado para la sesión»; al montar un combate en
+  una zona con tablero, ese tablero sale elegido.
 - **Claves de Gemini en el navegador:** solo `tavern_gemini_keys` (lista); el antiguo `tavern_gemini_key` se lee si no hay
   lista y se borra al guardarla. En Ajustes (y al cerrar sesión, si se marca) se pueden borrar todas (`clearStoredGeminiKeys`).
   Prestar una clave avisa de que el anfitrión puede verla.

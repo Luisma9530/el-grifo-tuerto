@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { startCloudAccount, signedInClient, useCloudAccount } from '../cloud/cloudAccount';
 import {
   deleteLibraryItem, duplicateLibraryItem, fetchLibraryItem, listLibraryItems, readLibraryItem,
-  renameLibraryItem, saveLibraryItem
+  renameLibraryItem, saveLibraryItem, updateLibraryItem
 } from './library';
 
 export const NO_ACCOUNT_MESSAGE = 'La Biblioteca se guarda en tu cuenta: inicia sesión para usarla. Puedes hacerlo en «Mis partidas» de la portada, en el apartado de la nube.';
@@ -71,11 +71,18 @@ export function useLibrary({ kind = 'character', enabled = true } = {}) {
     }
   };
 
-  /** Save something new (a character: the wizard's draft). @returns the new row or null */
+  /** Save something new (a character: the wizard's draft; a zone; a board). @returns the new row or null */
   const save = (source, name = null) => withClient('new', async client => {
     const row = await saveLibraryItem(client, kind, source, { name });
     setRows(list => [row, ...list]);
     return row;
+  });
+
+  /** Change what a zone or a board stores (and its name). @returns the updated row or null */
+  const update = (row, source, name = null) => withClient(row.id, async client => {
+    const updated = await updateLibraryItem(client, row, source, { name });
+    setRows(list => [updated, ...list.filter(r => r.id !== row.id)]);
+    return updated;
   });
 
   const rename = (row, name) => withClient(row.id, async client => {
@@ -107,6 +114,6 @@ export function useLibrary({ kind = 'character', enabled = true } = {}) {
 
   return {
     account, signedIn, blocker: libraryBlocker(account.status), rows, loading, error, busyId,
-    refresh, save, rename, duplicate, remove, load, clearError: () => setError(null)
+    refresh, save, update, rename, duplicate, remove, load, clearError: () => setError(null)
   };
 }

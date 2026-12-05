@@ -70,7 +70,7 @@ describe('library rows', () => {
   it('stays well under the table limits', () => {
     expect(MAX_LIBRARY_BYTES).toBeLessThan(64 * 1024);
     expect(LIBRARY_LIMIT).toBe(50);
-    expect(Object.keys(LIBRARY_KINDS)).toEqual(['character']);
+    expect(Object.keys(LIBRARY_KINDS)).toEqual(['character', 'zone', 'board']);
   });
 });
 

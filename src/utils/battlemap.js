@@ -518,7 +518,7 @@ function difficultFor(terrain, size, rng, obstacles) {
 }
 
 /** Every token can reach every other (through free cells and other tokens). */
-function connected(map) {
+export function connected(map) {
   const uids = Object.keys(map.tokens);
   if (uids.length < 2) return true;
   const blocked = obstacleKeys(map);

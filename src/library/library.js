@@ -8,11 +8,14 @@
 // sees, 1-80 characters), summary (light data for the list), data (the item
 // itself, with its own format version inside), created_at, updated_at }.
 //
-// Kinds (LIBRARY_KINDS): today only 'character' (templates of the creation
-// wizard, characterTemplate.js). Zones, boards, adventures and creatures will be
+// Kinds (LIBRARY_KINDS): 'character' (templates of the creation wizard,
+// characterTemplate.js), 'zone' (custom zones, zoneTemplate.js) and 'board'
+// (custom battle boards, boardTemplate.js). Adventures and creatures will be
 // new kinds: an entry here with how to build its data and summary, and the kind
 // added to the table's check (library_items_kind) with a new migration.
 // Every kind keeps a version in its data and validates it on loading.
+// Zones and boards can be edited (`updateLibraryItem`); a campaign that uses one
+// keeps its own copy, so editing the Library never changes a campaign.
 //
 // No Gemini key is ever stored: `toLibraryRow` refuses any item that contains
 // one (containsSecret, see security.js).
@@ -21,6 +24,8 @@ import { containsSecret } from '../online/security';
 import {
   templateDataFromDraft, characterTemplateSummary, defaultTemplateName, draftFromTemplate, MAX_TEMPLATE_NAME
 } from './characterTemplate';
+import { zoneDataFromZone, zoneFromData, zoneSummary, defaultZoneName, MAX_ZONE_NAME } from './zoneTemplate';
+import { boardDataFromBoard, boardFromData, boardSummary, defaultBoardName, MAX_BOARD_NAME } from './boardTemplate';
 
 export const LIBRARY_TABLE = 'library_items';
 // Same number as the trigger in the migration
@@ -43,6 +48,26 @@ export const LIBRARY_KINDS = {
     summary: data => characterTemplateSummary(data?.draft),
     defaultName: defaultTemplateName,
     maxName: MAX_TEMPLATE_NAME
+  },
+  zone: {
+    label: 'Zonas',
+    one: 'zona',
+    toData: zoneDataFromZone,
+    fromData: zoneFromData,
+    summary: zoneSummary,
+    defaultName: defaultZoneName,
+    maxName: MAX_ZONE_NAME,
+    editable: true
+  },
+  board: {
+    label: 'Tableros',
+    one: 'tablero',
+    toData: boardDataFromBoard,
+    fromData: boardFromData,
+    summary: boardSummary,
+    defaultName: defaultBoardName,
+    maxName: MAX_BOARD_NAME,
+    editable: true
   }
 };
 
@@ -92,11 +117,19 @@ export function toLibraryRow(kind, source, { name = null, keys = null } = {}) {
   return row;
 }
 
-/** Read a stored item for use (validated, migrated): { ok: true, value } (a character: the wizard's draft) | { ok: false, error }. */
+/**
+ * Read a stored item for use (validated, migrated): { ok: true, value } | { ok: false, error }.
+ * A character: the wizard's draft; a zone or a board: the zone or the board, with the
+ * item's name (the one the player sees in the list, even after renaming it).
+ */
 export function readLibraryItem(row) {
   const entry = LIBRARY_KINDS[row?.kind];
   if (!entry) return { ok: false, error: 'Este elemento es de un tipo que esta versión del juego no conoce.' };
-  return entry.fromData(row.data);
+  const read = entry.fromData(row.data);
+  if (read.ok && entry.editable && typeof row.name === 'string' && row.name.trim()) {
+    return { ok: true, value: { ...read.value, name: cleanItemName(row.name, row.kind) } };
+  }
+  return read;
 }
 
 // --- Talking to Supabase (the client is given: easy to test) ---
@@ -134,6 +167,19 @@ async function insertRow(client, row) {
 /** Save a new item. @returns the new row (without data) */
 export async function saveLibraryItem(client, kind, source, { name = null, keys = null } = {}) {
   return insertRow(client, toLibraryRow(kind, source, { name, keys }));
+}
+
+/**
+ * Change what an item of an editable kind (a zone, a board) stores, and its name.
+ * @returns the updated row (without data)
+ */
+export async function updateLibraryItem(client, row, source, { name = null, keys = null } = {}) {
+  if (!LIBRARY_KINDS[row?.kind]?.editable) throw new Error('Este elemento no se puede editar.');
+  const next = toLibraryRow(row.kind, source, { name, keys });
+  const { data, error } = await client.from(LIBRARY_TABLE).update({ name: next.name, summary: next.summary, data: next.data }).eq('id', row.id).select(LIST_COLUMNS);
+  if (error) throw failure(error, 'No se pudieron guardar los cambios.');
+  if (!data?.length) throw new Error('Ese elemento ya no está en tu Biblioteca.');
+  return data[0];
 }
 
 /** Change an item's name (only its label: what it stores stays the same). */
