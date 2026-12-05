@@ -1,10 +1,14 @@
 import React, { useState } from 'react';
-import { X, ClipboardList, Swords, Pencil, Trash2, Plus, Zap } from 'lucide-react';
+import { X, ClipboardList, Swords, Pencil, Trash2, Plus, Zap, BookMarked } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import TrapPicker from './TrapPicker';
 import { describePrepared } from '../../utils/dmPrep';
 import { describeTrap } from '../../utils/traps';
 import { getMonster } from '../../utils/bestiary';
+import { describeCustomBoard } from '../../utils/customBoard';
+import { zoneNotes } from '../../utils/customZones';
+import { useLibrary } from '../../library/useLibrary';
+import { LibraryList } from '../library/LibraryModal';
 
 const button = 'px-2 py-1 rounded-lg border text-[11px] font-semibold disabled:opacity-40 flex items-center gap-1';
 const monsterName = id => getMonster(id)?.name || id;
@@ -18,10 +22,43 @@ const monsterName = id => getMonster(id)?.name || id;
  * prepared: dmTable.prepared; events: dmTable.events; heroes: who a trap would hit now (the fight's, in one)
  * tools: { launch(prep), edit(prep), create(), remove(id), spring(trap, ids) → { ok, error? }, saveEvent(trap) → { ok, error? }, removeEvent(id) }
  * canLaunch: no fight open and someone in the party; standIn: { count, level, onChange } for preparing without a party
+ *
+ * The account's Library (zones and boards, utils/customZones.js and customBoard.js):
+ * boards: the campaign's copies of custom boards; zones: the custom zones of the world (nodes);
+ * libraryTools: { addZone(zone, { libraryId, board, boardLibraryId, known }) → { ok, text?, error? },
+ *   copyBoard(board, libraryId) → { ok, error? }, launchBoard(board), removeBoard(id),
+ *   removeZone(nodeId) → { ok, text?, error? } (only while nobody of the party is there) }
  */
-export default function DmPrepModal({ prepared, events, heroes, tools, canLaunch, launchNote = null, standIn = null, onClose }) {
+export default function DmPrepModal({ prepared, events, heroes, tools, canLaunch, launchNote = null, standIn = null, onClose, boards = [], zones = [], libraryTools = null }) {
   useEscapeKey(true, onClose);
   const [tab, setTab] = useState('fights');
+  const [known, setKnown] = useState(false);
+  const zoneLibrary = useLibrary({ kind: 'zone', enabled: tab === 'library' });
+  const boardLibrary = useLibrary({ kind: 'board', enabled: tab === 'library' });
+  const addZone = async row => {
+    setMessage(null);
+    const read = await zoneLibrary.load(row);
+    if (!read?.ok) return;
+    const zone = read.value;
+    let board = null;
+    let lost = false;
+    if (zone.board) {
+      const b = await boardLibrary.load({ id: zone.board.libraryId });
+      if (b?.ok) board = b.value; else { lost = true; boardLibrary.clearError(); }
+    }
+    const res = libraryTools.addZone(zone, { libraryId: row.id, board, boardLibraryId: zone.board?.libraryId || null, known });
+    setMessage(res.ok
+      ? { ok: true, text: `${res.text}${lost ? ' Su tablero ya no está en tu Biblioteca: se ha añadido sin él.' : ''}` }
+      : { ok: false, text: res.error });
+  };
+  const copyBoard = async row => {
+    setMessage(null);
+    const read = await boardLibrary.load(row);
+    if (!read?.ok) return;
+    const res = libraryTools.copyBoard(read.value, row.id);
+    setMessage(res.ok ? { ok: true, text: `«${read.value.name}» ya está entre los tableros de la campaña (pestaña Encuentros).` } : { ok: false, text: res.error });
+  };
+  const zonesInWorld = zones.map(n => n.zone?.libraryId).filter(Boolean);
   const [trap, setTrap] = useState(null);
   const [message, setMessage] = useState(null);
   const [confirming, setConfirming] = useState(null);
@@ -39,7 +76,7 @@ export default function DmPrepModal({ prepared, events, heroes, tools, canLaunch
           <button onClick={onClose} className="p-2 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800" aria-label="Cerrar"><X className="w-5 h-5" /></button>
         </header>
         <div className="px-4 pt-3 flex gap-1" role="tablist">
-          {[['fights', `Encuentros (${prepared.length})`], ['traps', `Trampas y eventos (${events.length})`]].map(([id, label]) => (
+          {[['fights', `Encuentros (${prepared.length + boards.length})`], ['traps', `Trampas y eventos (${events.length})`], ...(libraryTools ? [['library', 'Biblioteca']] : [])].map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => { setTab(id); setMessage(null); }}
               className={`flex-1 px-2 py-1.5 rounded-lg border ${tab === id ? 'bg-violet-500/20 border-violet-400 text-violet-100' : 'border-stone-700 text-stone-400'}`}>{label}</button>
           ))}
@@ -72,6 +109,33 @@ export default function DmPrepModal({ prepared, events, heroes, tools, canLaunch
                   </li>
                 ))}
               </ul>
+              {boards.length > 0 && (
+                <>
+                  <p className="font-semibold text-stone-300 pt-1">Tableros de la campaña <span className="font-normal text-stone-500">(copias de tu Biblioteca)</span></p>
+                  <ul className="space-y-1.5" aria-label="Tableros de la campaña">
+                    {boards.map(b => (
+                      <li key={b.id} className="p-2 rounded-lg border border-stone-800 bg-black/20 space-y-1">
+                        <p className="font-semibold text-stone-100">🗺️ {b.name}</p>
+                        <p className="text-[11px] text-stone-400">{describeCustomBoard(b, monsterName)}</p>
+                        {b.note && <p className="text-[11px] text-violet-200 italic">{b.note}</p>}
+                        <div className="flex flex-wrap gap-1">
+                          <button type="button" disabled={!canLaunch} onClick={() => libraryTools?.launchBoard(b)} className={`${button} bg-red-800 border-red-600 text-white`} title={b.groups.length ? 'Abre el montaje con sus criaturas: retoca y empieza' : 'Elige las criaturas y colócalas en este tablero'}>
+                            <Swords className="w-3 h-3" /> Lanzar
+                          </button>
+                          {confirming === b.id ? (
+                            <>
+                              <button type="button" onClick={() => { libraryTools?.removeBoard(b.id); setConfirming(null); }} className={`${button} border-red-700 text-red-200 ml-auto`}>Sí, quitarlo</button>
+                              <button type="button" onClick={() => setConfirming(null)} className={`${button} border-stone-700 text-stone-300`}>No</button>
+                            </>
+                          ) : (
+                            <button type="button" onClick={() => setConfirming(b.id)} className={`${button} border-stone-700 text-stone-400 ml-auto`} aria-label={`Quitar ${b.name} de la campaña`}><Trash2 className="w-3 h-3" /></button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
               <div className="space-y-1.5">
                 {standIn && (
                   <p className="flex flex-wrap items-center gap-1.5 text-stone-300">
@@ -86,6 +150,45 @@ export default function DmPrepModal({ prepared, events, heroes, tools, canLaunch
                 <button type="button" onClick={tools.create} className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-600 text-white font-bold flex items-center gap-1.5">
                   <Plus className="w-3.5 h-3.5" /> Preparar un encuentro
                 </button>
+              </div>
+            </>
+          ) : tab === 'library' ? (
+            <>
+              <p className="text-stone-400">Zonas y tableros de tu Biblioteca (en tu cuenta). Lo que añades a la campaña es una copia: si luego cambias tu Biblioteca, la campaña no cambia.</p>
+              <div className="space-y-1.5">
+                <p className="font-semibold text-stone-300 flex items-center gap-1.5"><BookMarked className="w-3.5 h-3.5 text-violet-300" /> Añadir zonas al mundo</p>
+                <label className="flex items-center gap-1.5 text-stone-300">
+                  <input type="checkbox" checked={known} onChange={e => setKnown(e.target.checked)} className="accent-violet-500" />
+                  Los jugadores ya la conocen (si no, aparece como lugar desconocido y la descubren al llegar o cuando la nombres)
+                </label>
+                <LibraryList library={zoneLibrary} kind="zone" onUse={addZone} useLabel="Añadir al mundo" disabledIds={zonesInWorld} />
+              </div>
+              {zones.length > 0 && (
+                <div className="space-y-1">
+                  <p className="font-semibold text-stone-300">Zonas propias en este mundo</p>
+                  <ul className="space-y-1">
+                    {zones.map(n => (
+                      <li key={n.id} className="p-1.5 rounded border border-stone-800 bg-black/20 flex items-start gap-1.5">
+                        <span className="flex-1 min-w-0">
+                          <span className="text-stone-100 font-semibold">{n.name}</span>
+                          <span className="block text-[11px] text-stone-400">{zoneNotes(n)}{n.zone.boardId && boards.some(b => b.id === n.zone.boardId) ? ` · tablero: ${boards.find(b => b.id === n.zone.boardId).name}` : ''}</span>
+                        </span>
+                        {confirming === n.id ? (
+                          <>
+                            <button type="button" onClick={() => { const res = libraryTools.removeZone(n.id); setConfirming(null); setMessage({ ok: res.ok, text: res.ok ? res.text : res.error }); }} className={`${button} border-red-700 text-red-200`}>Sí, quitarla</button>
+                            <button type="button" onClick={() => setConfirming(null)} className={`${button} border-stone-700 text-stone-300`}>No</button>
+                          </>
+                        ) : (
+                          <button type="button" onClick={() => setConfirming(n.id)} className={`${button} border-stone-700 text-stone-400`} title="Quitarla del mapa (su tablero se queda en la campaña)" aria-label={`Quitar ${n.name} del mundo`}><Trash2 className="w-3 h-3" /></button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="space-y-1.5 pt-1">
+                <p className="font-semibold text-stone-300">Copiar tableros a la campaña</p>
+                <LibraryList library={boardLibrary} kind="board" onUse={copyBoard} useLabel="Copiar" />
               </div>
             </>
           ) : (

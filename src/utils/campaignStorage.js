@@ -10,6 +10,8 @@ import { normalizeSnapshots } from './combatSnapshots';
 import { normalizeQuests } from './quests';
 import { normalizeDmTable } from './dmTable';
 import { initFog } from './mapFog';
+import { normalizeWorldZones } from './customZones';
+import { normalizeCampaignBoards } from './customBoard';
 
 import { CAMPAIGNS_STORAGE_KEY, getActiveCampaignId, setActiveCampaignId } from './campaignIndex';
 
@@ -64,6 +66,10 @@ export function generateCampaignId() {
  * knows the places where the party is and those named in the chronicle, the
  * diary or the summary (the places they have been). Without `knownBy`, each
  * member knows what they have lived (together: everything known).
+ *
+ * Custom zones and boards of the Library (customZones.js, customBoard.js): the
+ * zones of the world are checked (their roads lead to nodes that exist) and
+ * `boards` (the campaign's copies of custom boards) starts empty.
  */
 export function migrateCampaign(campaign) {
   if (!campaign || typeof campaign !== 'object') return campaign;
@@ -95,7 +101,7 @@ export function migrateCampaign(campaign) {
   const messages = Array.isArray(campaign.messages) ? campaign.messages.filter(m => m && typeof m === 'object') : [];
   const common = [...(Array.isArray(campaign.events) ? campaign.events : []), campaign.summary].filter(t => typeof t === 'string');
   const texts = [...messages.map(m => m.text).filter(t => typeof t === 'string'), ...common];
-  const world = initFog(campaign.world, renamed, texts, { messages, common });
+  const world = initFog(normalizeWorldZones(campaign.world), renamed, texts, { messages, common });
   return {
     ...campaign,
     ...(world ? { world } : {}),
@@ -108,7 +114,9 @@ export function migrateCampaign(campaign) {
     combatSnapshots: normalizeSnapshots(campaign.combatSnapshots),
     quests: normalizeQuests(campaign.quests),
     // A human DM's table (see dmTable.js): older campaigns have none
-    dmTable: normalizeDmTable(campaign.dmTable)
+    dmTable: normalizeDmTable(campaign.dmTable),
+    // Custom boards copied from the Library (customBoard.js): older campaigns have none
+    boards: normalizeCampaignBoards(campaign.boards)
   };
 }
 

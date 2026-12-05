@@ -30,16 +30,16 @@ import { normalizeBattleMap, TERRAINS } from './battlemap';
 export const MAX_PREPARED = 30;
 export const MAX_PREPARED_NAME = 60;
 export const MAX_PREPARED_NOTE = 300;
-const MAX_GROUPS = 12;
+export const MAX_GROUPS = 12;
 const MAX_COUNT = 10;
-const MAX_TRAPS = 20;
+export const MAX_TRAPS = 20;
 
 // eslint-disable-next-line no-control-regex -- control characters are what it removes
 const clean = (text, max) => (typeof text === 'string' ? text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
 const ID = /^[\w:.-]{1,60}$/;
 const isCell = c => c && Number.isInteger(c.x) && Number.isInteger(c.y);
 
-const normalizeGroup = g => {
+export const normalizeGroup = g => {
   if (!g || typeof g !== 'object' || typeof g.monsterId !== 'string' || !ID.test(g.monsterId)) return null;
   const count = Math.max(1, Math.min(MAX_COUNT, Math.round(Number(g.count) || 1)));
   return { monsterId: g.monsterId, count, elite: Boolean(g.elite), name: clean(g.name, 40) };
@@ -51,31 +51,44 @@ const normalizeBoard = (board, terrain) => {
   return map ? { size: map.size, terrain: map.terrain, obstacles: map.obstacles, difficult: map.difficult } : null;
 };
 
-/** A prepared fight as it should be (null when it is not one). */
-export function normalizePrepared(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const name = clean(raw.name, MAX_PREPARED_NAME);
-  const groups = (Array.isArray(raw.groups) ? raw.groups : []).map(normalizeGroup).filter(Boolean).slice(0, MAX_GROUPS);
-  if (!name || !groups.length) return null;
-  const terrain = TERRAINS[raw.terrain] ? raw.terrain : 'open';
-  const board = normalizeBoard(raw.board, terrain);
+/**
+ * What a prepared fight and a board of the Library (customBoard.js) share: the
+ * creatures (maybe none), the board, the places, the hidden traps and the
+ * creatures the DM plays. Never null.
+ */
+export function normalizeLayout(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const groups = (Array.isArray(src.groups) ? src.groups : []).map(normalizeGroup).filter(Boolean).slice(0, MAX_GROUPS);
+  const terrain = TERRAINS[src.terrain] ? src.terrain : 'open';
+  const board = normalizeBoard(src.board, terrain);
   const placements = {};
-  Object.entries(raw.placements && typeof raw.placements === 'object' ? raw.placements : {}).forEach(([uid, cell]) => {
+  Object.entries(src.placements && typeof src.placements === 'object' ? src.placements : {}).forEach(([uid, cell]) => {
     if (ID.test(uid) && isCell(cell)) placements[uid] = { x: cell.x, y: cell.y };
   });
-  const traps = (Array.isArray(raw.traps) ? raw.traps : [])
+  const traps = (Array.isArray(src.traps) ? src.traps : [])
     .map(t => (isCell(t) && normalizeTrap(t.trap) ? { x: t.x, y: t.y, trap: normalizeTrap(t.trap) } : null))
     .filter(Boolean).slice(0, MAX_TRAPS);
   return {
-    id: typeof raw.id === 'string' && ID.test(raw.id) ? raw.id : `prep_${Number(raw.savedAt) || 0}`,
-    name,
-    note: clean(raw.note, MAX_PREPARED_NOTE),
     groups,
     terrain: board?.terrain || terrain,
     board,
     placements,
     traps,
-    dmControlled: [...new Set((Array.isArray(raw.dmControlled) ? raw.dmControlled : []).filter(u => typeof u === 'string' && ID.test(u)))],
+    dmControlled: [...new Set((Array.isArray(src.dmControlled) ? src.dmControlled : []).filter(u => typeof u === 'string' && ID.test(u)))]
+  };
+}
+
+/** A prepared fight as it should be (null when it is not one). */
+export function normalizePrepared(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = clean(raw.name, MAX_PREPARED_NAME);
+  const layout = normalizeLayout(raw);
+  if (!name || !layout.groups.length) return null;
+  return {
+    id: typeof raw.id === 'string' && ID.test(raw.id) ? raw.id : `prep_${Number(raw.savedAt) || 0}`,
+    name,
+    note: clean(raw.note, MAX_PREPARED_NOTE),
+    ...layout,
     savedAt: Number(raw.savedAt) || 0
   };
 }

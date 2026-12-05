@@ -4,6 +4,7 @@ import { QuestJournal } from './lazyParts';
 import { currentNode, shopsAt, SHOP_TYPES } from '../../utils/shops';
 import { unseenQuestCount } from '../../utils/quests';
 import { canTravelTo, isKnown } from '../../utils/mapFog';
+import { roadPairs } from '../../utils/customZones';
 
 const UNKNOWN_NAME = 'Lugar desconocido';
 
@@ -128,13 +129,13 @@ export default function WorldMapPanel({
 
           {/* SVG Connection Lines between nodes (roads into the unknown are faint) */}
           <svg className="absolute inset-0 w-full h-full pointer-events-none">
-            {world.mapNodes.map((node, i) => {
-              if (i === 0) return null;
-              const prev = world.mapNodes[i - 1];
+            {roadPairs(world).map(([a, b]) => {
+              const prev = world.mapNodes.find(n => n.id === a);
+              const node = world.mapNodes.find(n => n.id === b);
               const dim = node.status === 'locked' || !known(node) || !known(prev);
               return (
                 <line
-                  key={`line-${i}`}
+                  key={`line-${a}-${b}`}
                   x1={`${prev.x}%`}
                   y1={`${prev.y}%`}
                   x2={`${node.x}%`}

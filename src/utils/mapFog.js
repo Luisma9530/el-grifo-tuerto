@@ -27,7 +27,8 @@
 // is, 'locked' a place that cannot be reached yet (known or not). Travelling
 // is allowed to a known place that is not locked, or to an unknown one that is
 // next to a known place along the road (the roads join the nodes in their order
-// on the map): the party may venture into the unknown, one step at a time.
+// on the map, and the custom zones by their own links: customZones.js): the party
+// may venture into the unknown, one step at a time.
 //
 // Markers (`memberMarkers`): one per member, at the node where their group is
 // (together: the current node), with their initial and their own colour (saved
@@ -40,6 +41,7 @@
 
 import { isSplit, groupOf, knows, chronicleKey } from './splitParty';
 import { PARTY_COLORS } from './party';
+import { roadNeighbours } from './customZones';
 
 const fold = text => String(text || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const LEADING_ARTICLE = /^(el|la|los|las|the)\s+/;
@@ -154,7 +156,15 @@ export function memberView(world, memberIds = null, { strict = false } = {}) {
 export function fogForPlayers(world) {
   if (!hasFog(world) || !Array.isArray(world.mapNodes)) return world;
   const known = new Set(world.knownNodeIds);
-  const mapNodes = world.mapNodes.map(n => (known.has(n.id) ? n : { id: n.id, name: '', desc: '', settlement: null, status: n.status, x: n.x, y: n.y }));
+  // (the terrain and the dangers of a custom zone are for the DM: never sent; its roads are)
+  const roads = n => (Array.isArray(n.links) && n.links.length ? { links: n.links } : {});
+  const mapNodes = world.mapNodes.map(n => {
+    if (!known.has(n.id)) return { id: n.id, name: '', desc: '', settlement: null, status: n.status, x: n.x, y: n.y, ...roads(n) };
+    if (!n.zone) return n;
+    const open = { ...n };
+    delete open.zone;
+    return open;
+  });
   return {
     ...world,
     mapNodes,
@@ -231,12 +241,12 @@ export function newAcquaintances(before, after) {
   return (after?.acquaintances || []).filter(pair => !had.has(key(pair)));
 }
 
-/** The nodes joined to a node by a road (the previous and the next one on the map). */
+/**
+ * The nodes joined to a node by a road: the previous and the next one on the map,
+ * and the roads of the custom zones (customZones.js: they are not in that chain).
+ */
 export function neighbourIds(world, nodeId) {
-  const nodes = world?.mapNodes || [];
-  const i = nodes.findIndex(n => n.id === nodeId);
-  if (i < 0) return [];
-  return [nodes[i - 1], nodes[i + 1]].filter(Boolean).map(n => n.id);
+  return roadNeighbours(world, nodeId);
 }
 
 /** Whether the party may travel to a node: not locked, and known or next to a known place. */

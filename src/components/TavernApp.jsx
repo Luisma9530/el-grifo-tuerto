@@ -28,6 +28,8 @@ import {
 } from '../utils/encounter';
 import { startDraft, springTrapOutside, moveEnemyByDm, preparedFromDraft, placeholderHeroes } from '../utils/dmCombat';
 import { savePrepared, removePrepared } from '../utils/dmPrep';
+import { normalizeCampaignBoards, addCampaignBoard, removeCampaignBoard } from '../utils/customBoard';
+import { addZoneToWorld, isCustomZone, removeZoneFromWorld } from '../utils/customZones';
 import { saveCustomEvent, removeCustomEvent } from '../utils/traps';
 import { terrainFor } from '../utils/battlemap';
 import { outOfCombatBlock } from '../utils/combatLock';
@@ -62,7 +64,7 @@ import {
 } from '../utils/partyActions';
 import { makeRecruitOffer, departingMember, withoutOfferChoices } from '../utils/recruit';
 import {
-  initFog, revealOccupied, discoverNodes, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers, visibleMarkers,
+  initFog, revealOccupied, discoverNodes, occupiedNodeIds, discoveryLine, mentionedNodes, explorationFind, canTravelTo, isKnown, memberMarkers, visibleMarkers,
   memberView, shareKnowledge, newAcquaintances
 } from '../utils/mapFog';
 import {
@@ -316,6 +318,14 @@ export default function TavernApp({
     setDmTableState(value);
   };
   const humanDm = dmTable.enabled;
+  // Custom boards copied from the Library (customBoard.js), saved with the campaign; never shared
+  const [campaignBoards, setCampaignBoardsState] = useState(() => normalizeCampaignBoards(storedCampaign()?.boards));
+  const campaignBoardsRef = useRef(campaignBoards);
+  const setCampaignBoards = next => {
+    const value = typeof next === 'function' ? next(campaignBoardsRef.current) : next;
+    campaignBoardsRef.current = value;
+    setCampaignBoardsState(value);
+  };
 
   const [saveStatus, setSaveStatus] = useState('saved'); // 'saved' | 'error' | 'quota'
   // Online: the player whose queued action is being played in each lane (shown in the chronicle)
@@ -379,6 +389,7 @@ export default function TavernApp({
       setPendingRecruit(camp.pendingRecruit || null);
       setLastAmbush(Boolean(camp.lastAmbush));
       setDmTable(normalizeDmTable(camp.dmTable));
+      setCampaignBoards(normalizeCampaignBoards(camp.boards));
       setActiveShopKey(null);
       if (camp.suggestedActions?.length > 0) {
         setSuggestedActions(camp.suggestedActions);
@@ -419,7 +430,8 @@ export default function TavernApp({
       quests,
       pendingRecruit,
       lastAmbush,
-      dmTable
+      dmTable,
+      boards: campaignBoards
     });
     if (saved) {
       setSaveStatus('saved');
@@ -428,7 +440,7 @@ export default function TavernApp({
     } else {
       setSaveStatus(isQuotaError(getLastSaveError()) ? 'quota' : 'error');
     }
-  }, [messages, party, worldState, campaignTitle, currentCampaignId, suggestedActions, summary, summaryCoverage, events, encounters, shops, combatSnapshots, quests, pendingRecruit, lastAmbush, dmTable]);
+  }, [messages, party, worldState, campaignTitle, currentCampaignId, suggestedActions, summary, summaryCoverage, events, encounters, shops, combatSnapshots, quests, pendingRecruit, lastAmbush, dmTable, campaignBoards]);
 
   const toggleSound = () => {
     tavernAudio.toggleTavernAmbience();
@@ -1986,11 +1998,11 @@ export default function TavernApp({
   const [isDmTableOpen, setIsDmTableOpen] = useState(false);
   const [isDmSetupOpen, setIsDmSetupOpen] = useState(false);
   // Phase 4: what the setup opens with ({ mode: 'play'|'prepare', prepared }) and the prepared list
-  const [dmSetupFrom, setDmSetupFrom] = useState({ mode: 'play', prepared: null });
+  const [dmSetupFrom, setDmSetupFrom] = useState({ mode: 'play', prepared: null, board: null });
   const [isDmPrepOpen, setIsDmPrepOpen] = useState(false);
   const [standIn, setStandIn] = useState({ count: 4, level: 1 });
-  const openDmSetup = (mode = 'play', prepared = null) => {
-    setDmSetupFrom({ mode, prepared });
+  const openDmSetup = (mode = 'play', prepared = null, board = null) => {
+    setDmSetupFrom({ mode, prepared, board });
     setIsDmSetupOpen(true);
   };
   const narrate = text => {
@@ -2185,6 +2197,41 @@ export default function TavernApp({
     spring: (trap, ids) => springDmTrap(trap, ids),
     saveEvent: saveDmEvent,
     removeEvent: removeDmEvent
+  };
+  // Zones and boards of the DM's Library (customZones.js, customBoard.js): copies into the campaign
+  const libraryTools = {
+    addZone: (zone, { libraryId = null, board = null, boardLibraryId = null, known = false } = {}) => {
+      let boards = campaignBoardsRef.current;
+      let boardId = null;
+      if (board) {
+        const copy = addCampaignBoard(boards, board, { libraryId: boardLibraryId });
+        if (!copy.ok) return copy;
+        boards = copy.boards;
+        boardId = copy.board.id;
+      }
+      const res = addZoneToWorld(worldState, zone, { libraryId, boardId });
+      if (!res.ok) return res;
+      const next = known ? discoverNodes(res.world, [res.node.id], { party: partyRef.current }).world : res.world;
+      setWorld(next);
+      if (boardId) setCampaignBoards(boards);
+      const roads = res.node.links?.length ? ` Camino a: ${res.node.links.map(id => next.mapNodes.find(n => n.id === id)?.name).filter(Boolean).join(', ')}.` : ' Sin caminos a otros lugares de este mundo.';
+      const pending = res.pending.length ? ` Pendiente (no está en este mundo): ${res.pending.join(', ')}.` : '';
+      return { ok: true, text: `«${res.node.name}» está en el mapa${boardId ? ' con su tablero' : ''}.${roads}${pending}` };
+    },
+    copyBoard: (board, libraryId) => {
+      const res = addCampaignBoard(campaignBoardsRef.current, board, { libraryId });
+      if (res.ok) setCampaignBoards(res.boards);
+      return res;
+    },
+    // Only while nobody of the party is there (nor meets there); its board stays in the campaign
+    removeZone: nodeId => {
+      const occupied = [...occupiedNodeIds(worldState, partyRef.current), ...(partyRef.current.split?.meetingNodeId ? [partyRef.current.split.meetingNodeId] : [])];
+      const res = removeZoneFromWorld(worldState, nodeId, { occupied });
+      if (res.ok) setWorld(res.world);
+      return res.ok ? { ok: true, text: `«${res.node.name}» ya no está en el mapa.` } : res;
+    },
+    launchBoard: board => { setIsDmPrepOpen(false); openDmSetup('play', null, board); },
+    removeBoard: id => setCampaignBoards(list => removeCampaignBoard(list, id))
   };
   // Duncan writes only when the DM asks him, with the DM's own keys; the answer goes back to the DM only
   const askDuncanForDm = async (kind, request, { withNotes = false, notes = '' } = {}) => {
@@ -2580,13 +2627,16 @@ export default function TavernApp({
       {humanDm && isDmSetupOpen && (!encounter || dmSetupFrom.mode === 'prepare') && (
         <Suspense fallback={null}>
           <DmFightSetup
-            key={`${dmSetupFrom.mode}:${dmSetupFrom.prepared?.id || 'new'}`}
+            key={`${dmSetupFrom.mode}:${dmSetupFrom.prepared?.id || dmSetupFrom.board?.id || 'new'}`}
             mode={dmSetupFrom.mode}
             prepared={dmSetupFrom.prepared}
+            board={dmSetupFrom.board}
+            boards={campaignBoards}
+            defaultBoardId={currentNode(world)?.zone?.boardId || null}
             onSavePrepared={savePreparedFight}
             heroes={sceneHeroes.length ? sceneHeroes : placeholderHeroes(standIn.count, standIn.level)}
             world={world}
-            terrain={terrainFor({ place: currentNode(world)?.name, desc: currentNode(world)?.desc, settlement: currentNode(world)?.settlement })}
+            terrain={currentNode(world)?.zone?.terrain || terrainFor({ place: currentNode(world)?.name, desc: currentNode(world)?.desc, settlement: currentNode(world)?.settlement })}
             events={dmTable.events}
             onSaveEvent={saveDmEvent}
             rollDie={combatDie}
@@ -2605,6 +2655,9 @@ export default function TavernApp({
             canLaunch={!encounter && heroes.length > 0}
             launchNote={encounter ? 'Hay un combate abierto: ciérralo antes de lanzar otro.' : 'Lanzarás los encuentros cuando haya personajes en el grupo. Mientras, puedes prepararlos.'}
             standIn={heroes.length ? null : { ...standIn, onChange: setStandIn }}
+            boards={campaignBoards}
+            zones={(worldState.mapNodes || []).filter(isCustomZone)}
+            libraryTools={libraryTools}
             onClose={() => setIsDmPrepOpen(false)}
           />
         </Suspense>
