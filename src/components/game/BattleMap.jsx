@@ -1,9 +1,35 @@
-import React, { useState } from 'react';
-import { OBSTACLES, TERRAINS, DIFFICULT, COVER, SQUARE_M, tokenAt, extentOf } from '../../utils/battlemap';
+import React, { memo, useRef, useState } from 'react';
+import { OBSTACLES, TERRAINS, DIFFICULT, COVER, SQUARE_M, tokenAt, extentOf, footprint } from '../../utils/battlemap';
 import { zoneCells } from '../../utils/battleAreas';
 
 const metres = squares => `${String(squares * SQUARE_M).replace('.', ',')} m`;
 const initials = name => String(name || '?').split(/\s+/).filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+
+/**
+ * One square of the board. Memoized: painting a square or moving a token only
+ * re-renders the squares that changed (a 16×16 board has 256 of them), and each one
+ * keeps its layout and paint to itself (CSS containment). Taps reach
+ * the board through one handler on the grid (data-k), so the props stay plain values.
+ */
+const Cell = memo(function Cell({ k, label, tint, disabled, crosshair, textClass, obstacleIcon, difficultIcon, zone, trap, aimed }) {
+  return (
+    <button
+      type="button"
+      role="gridcell"
+      data-k={k}
+      title={label}
+      aria-label={label}
+      disabled={disabled}
+      className={`relative flex items-center justify-center overflow-hidden [contain:layout_paint] border-[0.5px] border-stone-800/60 ${textClass} leading-none ${tint} ${crosshair ? 'cursor-crosshair' : ''} disabled:cursor-default`}
+    >
+      {obstacleIcon && <span aria-hidden="true" className="opacity-80">{obstacleIcon}</span>}
+      {difficultIcon && <span aria-hidden="true" className="opacity-45 text-[0.7em]">{difficultIcon}</span>}
+      {zone && <span aria-hidden="true" className="absolute inset-0 border border-fuchsia-400/40" />}
+      {trap && <span aria-hidden="true" className={`absolute inset-0 flex items-center justify-center text-[0.8em] ${trap === 'sprung' ? 'opacity-90' : 'opacity-60 bg-violet-700/25 border border-dashed border-violet-400/60'}`}>{trap === 'sprung' ? '⚠️' : '⚙️'}</span>}
+      {aimed && <span aria-hidden="true" className="absolute inset-0 ring-2 ring-inset ring-orange-300" />}
+    </button>
+  );
+});
 
 /**
  * The battle map of a fight (see utils/battlemap.js): obstacles, difficult
@@ -18,8 +44,9 @@ const initials = name => String(name || '?').split(/\s+/).filter(Boolean).map(w 
  * @param onMove   (cell) => void, or null when the player can't move now
  * @param aim      null, or { range: {x,y}[] | null, cells: {x,y}[] | null, at: {x,y} | null, onAim: (cell) => void }
  *   range: squares within the spell's range; cells: the squares the area would cover
- * @param editor   the DM placing creatures or traps: null, or { onCell: (cell) => void, selected: uid | null }
- *   (every tap goes to onCell)
+ * @param editor   the DM placing creatures or traps: null, or { onCell: (cell) => void, selected: uid | null, onPaint? }
+ *   (every tap goes to onCell). With `onPaint(cell, 'start' | 'move')` (painting squares) a stroke paints
+ *   while the pointer is down: 'start' on the first square (or a tap from the keyboard), 'move' on the others.
  * @param onSelectHero  (uid) => void: tapping a hero picks it (the DM playing a creature), or null
  * @param fit      true: the board takes the room its parent leaves (as big as fits in its width and
  *   height, so the whole fight stays on screen); false: as wide as the column, up to 28rem
@@ -27,6 +54,8 @@ const initials = name => String(name || '?').split(/\s+/).filter(Boolean).map(w 
 export default function BattleMap({ encounter, heroes, choices, turnUid, targetUid, onSelectTarget, onMove, nameOf, aim = null, editor = null, onSelectHero = null, fit = false }) {
   const map = encounter.map;
   const [armed, setArmed] = useState(null);
+  const tapRef = useRef(null);
+  const stroke = useRef(false);
   if (!map) return null;
   const size = map.size;
   const cellOf = (x, y) => y * size + x;
@@ -43,6 +72,40 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
   const enemyOf = uid => encounter.enemies.find(e => e.uid === uid);
   const tokens = Object.entries(map.tokens).map(([uid, t]) => ({ uid, ...t, n: extentOf(t) }));
 
+  // One handler for the whole grid (see Cell); the latest tapCell, through a ref
+  const cellFrom = e => {
+    const k = Number(e.target.closest?.('[data-k]')?.dataset.k);
+    return Number.isInteger(k) ? { x: k % size, y: Math.floor(k / size) } : null;
+  };
+  const painting = Boolean(editor?.onPaint && !aim);
+  const gridEvents = {
+    onClick: e => {
+      const cell = cellFrom(e);
+      if (!cell) return;
+      // A stroke already painted it (pointer down); a tap from the keyboard paints here
+      if (painting) { if (e.detail === 0) editor.onPaint(cell, 'start'); return; }
+      tapRef.current(cell.x, cell.y);
+    },
+    ...(painting ? {
+      onPointerDown: e => {
+        const cell = cellFrom(e);
+        if (!cell || (e.button ?? 0) !== 0) return;
+        // (a finger keeps the pointer on its first square: let the others hear it)
+        if (e.target.hasPointerCapture?.(e.pointerId)) e.target.releasePointerCapture(e.pointerId);
+        stroke.current = true;
+        editor.onPaint(cell, 'start');
+      },
+      onPointerOver: e => {
+        if (!stroke.current) return;
+        if (!(e.buttons & 1) && e.pointerType === 'mouse') { stroke.current = false; return; }
+        const cell = cellFrom(e);
+        if (cell) editor.onPaint(cell, 'move');
+      },
+      onPointerUp: () => { stroke.current = false; },
+      onPointerLeave: () => { stroke.current = false; },
+      onPointerCancel: () => { stroke.current = false; }
+    } : {})
+  };
   const tapCell = (x, y) => {
     if (aim) { aim.onAim({ x, y }); return; }
     if (editor) { editor.onCell({ x, y }); return; }
@@ -56,6 +119,11 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
     setArmed(null);
     onMove({ x, y });
   };
+  tapRef.current = tapCell;
+  // Who stands on each square (big creatures on all of theirs), once per render
+  const standing = new Map();
+  Object.entries(map.tokens).forEach(([uid, t]) => footprint({ x: t.x, y: t.y, ...(t.size > 1 ? { size: t.size } : {}) }).forEach(c => standing.set(cellOf(c.x, c.y), uid)));
+  const textClass = fit ? 'text-[clamp(9px,2.6cqmin,20px)]' : 'text-[clamp(9px,2.6vw,14px)]';
   const armedSpot = armed != null ? reachable.get(armed) : null;
 
   return (
@@ -65,10 +133,11 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
       <div className={fit ? 'flex-1 min-h-0 [container-type:size] flex flex-col items-center gap-1.5' : 'space-y-1.5'}>
       <div className={`relative mx-auto aspect-square shrink-0 ${fit ? 'w-[min(100cqw,calc(100cqh-3.5rem))]' : 'w-full max-w-[28rem]'}`}>
         <div
-          className="grid w-full h-full rounded-lg overflow-hidden border border-stone-700 bg-[#1a1712] select-none"
-          style={{ gridTemplateColumns: `repeat(${size}, minmax(0, 1fr))` }}
+          className={`grid w-full h-full rounded-lg overflow-hidden border border-stone-700 bg-[#1a1712] select-none ${painting ? 'touch-none' : ''}`}
+          style={{ gridTemplateColumns: `repeat(${size}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${size}, minmax(0, 1fr))` }}
           role="grid"
           aria-label={`Tablero de combate: ${TERRAINS[map.terrain]?.name || 'campo'}`}
+          {...gridEvents}
         >
           {Array.from({ length: size * size }, (_, k) => {
             const x = k % size;
@@ -77,7 +146,7 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
             const difficult = rough.get(k);
             const zone = zoned.get(k);
             const trap = traps.get(k);
-            const uid = tokenAt(map, { x, y });
+            const uid = standing.get(k) || null;
             const spot = reachable.get(k);
             const enemy = uid && map.tokens[uid].side === 'enemy' ? enemyOf(uid) : null;
             const hero = uid && map.tokens[uid].side === 'hero' ? heroOf(uid) : null;
@@ -99,22 +168,20 @@ export default function BattleMap({ encounter, heroes, choices, turnUid, targetU
                   : difficult ? 'bg-amber-900/35'
                     : ((x + y) % 2 ? 'bg-white/[0.02]' : '');
             return (
-              <button
+              <Cell
                 key={k}
-                type="button"
-                role="gridcell"
-                title={label}
-                aria-label={label}
-                onClick={() => tapCell(x, y)}
+                k={k}
+                label={label}
+                tint={tint}
                 disabled={!aim && !editor && !uid && !spot}
-                className={`relative flex items-center justify-center border-[0.5px] border-stone-800/60 ${fit ? 'text-[clamp(9px,2.6cqmin,20px)]' : 'text-[clamp(9px,2.6vw,14px)]'} leading-none ${tint} ${aim && inRange.has(k) ? 'cursor-crosshair' : ''} disabled:cursor-default`}
-              >
-                {obstacle && <span aria-hidden="true" className="opacity-80">{OBSTACLES[obstacle.kind]?.icon}</span>}
-                {!obstacle && difficult && !uid && <span aria-hidden="true" className="opacity-45 text-[0.7em]">{DIFFICULT[difficult.kind]?.icon}</span>}
-                {zone && !uid && !obstacle && <span aria-hidden="true" className="absolute inset-0 border border-fuchsia-400/40" />}
-                {trap && !uid && <span aria-hidden="true" className={`absolute inset-0 flex items-center justify-center text-[0.8em] ${trap.sprung ? 'opacity-90' : 'opacity-60 bg-violet-700/25 border border-dashed border-violet-400/60'}`}>{trap.sprung ? '⚠️' : '⚙️'}</span>}
-                {aim?.at && aim.at.x === x && aim.at.y === y && <span aria-hidden="true" className="absolute inset-0 ring-2 ring-inset ring-orange-300" />}
-              </button>
+                crosshair={Boolean(aim && inRange.has(k))}
+                textClass={textClass}
+                obstacleIcon={obstacle ? OBSTACLES[obstacle.kind]?.icon : null}
+                difficultIcon={!obstacle && difficult && !uid ? DIFFICULT[difficult.kind]?.icon : null}
+                zone={Boolean(zone && !uid && !obstacle)}
+                trap={trap && !uid ? (trap.sprung ? 'sprung' : 'hidden') : null}
+                aimed={Boolean(aim?.at && aim.at.x === x && aim.at.y === y)}
+              />
             );
           })}
         </div>

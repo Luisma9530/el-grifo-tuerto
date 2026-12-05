@@ -40,6 +40,17 @@ describe('the board editor', () => {
     expect(paintCell(draft, { x: 1, y: 1 }, 'obstacle:lava').ok).toBe(false);
   });
 
+  it('a stroke paints without toggling, and starting on the same thing it erases', async () => {
+    const { strokeBrush } = await import('./customBoard');
+    let draft = emptyDraft();
+    draft = paintCell(draft, { x: 3, y: 3 }, 'obstacle:wall').draft;
+    const same = paintCell(draft, { x: 3, y: 3 }, 'obstacle:wall', { toggle: false });
+    expect(same.draft).toBe(draft);
+    expect(strokeBrush(draft, { x: 3, y: 3 }, 'obstacle:wall')).toBe(ERASE);
+    expect(strokeBrush(draft, { x: 4, y: 3 }, 'obstacle:wall')).toBe('obstacle:wall');
+    expect(strokeBrush(draft, { x: 3, y: 3 }, 'difficult:mud')).toBe('difficult:mud');
+  });
+
   it('never puts an obstacle on a creature or a hidden trap; a hero moves to another free square', () => {
     let draft = clearTerrain(draftFight([{ monster: getMonster('goblinWarrior'), count: 1 }], heroes, { terrain: 'open', seed: 1 }, ten));
     draft = placeInDraft(draft, draft.enemies[0].uid, { x: 5, y: 1 }).draft;
